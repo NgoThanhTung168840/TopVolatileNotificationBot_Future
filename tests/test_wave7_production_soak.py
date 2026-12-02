@@ -127,6 +127,7 @@ class Transport:
             )
         if path == "/fapi/v1/ticker/bookTicker":
             book_time = self.clock.ms - 20_000 if cycle == 96 else self.clock.ms
+            self.clock.ms += 1_000
             return HttpResponse(
                 200,
                 headers,
@@ -142,6 +143,8 @@ class Transport:
                 ],
             )
         if path == "/fapi/v1/premiumIndex":
+            premium_time = self.clock.ms
+            self.clock.ms += 1_000
             return HttpResponse(
                 200,
                 headers,
@@ -151,7 +154,7 @@ class Transport:
                         "markPrice": "100",
                         "indexPrice": "99.9",
                         "lastFundingRate": "0.0001",
-                        "time": self.clock.ms,
+                        "time": premium_time,
                     }
                 ],
             )

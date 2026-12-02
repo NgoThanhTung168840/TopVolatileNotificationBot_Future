@@ -38,10 +38,15 @@ class HttpxTelegramTransport:
         )
 
     async def post(self, url: str, *, json: dict[str, Any], timeout: float) -> TelegramResponse:
+        failure: RuntimeError | None = None
         try:
             response = await self._client.post(url, json=json, timeout=timeout)
-        except httpx.TransportError as exc:
-            raise RuntimeError("Telegram transport failed") from exc
+        except httpx.TransportError:
+            failure = RuntimeError("Telegram transport failed")
+            response = None
+        if failure is not None:
+            raise failure
+        assert response is not None
         try:
             payload: Any = response.json()
         except ValueError:

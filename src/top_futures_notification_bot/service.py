@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 from decimal import Decimal
@@ -32,9 +33,13 @@ class Service:
     async def _close_once(self) -> None:
         if not self._closed:
             self._closed = True
-            await self.client.aclose()
-            for sender in self.telegram_senders:
-                await sender.aclose()
+            results = await asyncio.gather(
+                self.client.aclose(),
+                *(sender.aclose() for sender in self.telegram_senders),
+                return_exceptions=True,
+            )
+            if any(isinstance(result, BaseException) for result in results):
+                raise RuntimeError("one or more service resources failed to close") from None
 
     async def run(self) -> None:
         try:
@@ -63,7 +68,7 @@ def compose_service(
     logger = configure_logging(settings.log_level, secrets)
     if settings.file_log_enabled:
         if log_path is None:
-            raise ValueError("file logging requires an explicit operational log path")
+            log_path = Path(settings.operational_log_path)
         add_rotating_file_handler(
             logger,
             path=log_path,

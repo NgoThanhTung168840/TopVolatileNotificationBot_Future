@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
+from pathlib import PurePath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -78,6 +79,7 @@ class Settings:
 
     log_level: str = "INFO"
     file_log_enabled: bool = False
+    operational_log_path: str = "logs/service.log"
     log_max_file_mb: int = 10
     log_backup_count: int = 3
     log_retention_days: int = 3
@@ -149,6 +151,7 @@ class Settings:
             ),
             log_level=text("LOG_LEVEL", defaults.log_level).upper(),
             file_log_enabled=boolean("FILE_LOG_ENABLED", defaults.file_log_enabled),
+            operational_log_path=text("OPERATIONAL_LOG_PATH", defaults.operational_log_path),
             log_max_file_mb=integer("LOG_MAX_FILE_MB", defaults.log_max_file_mb),
             log_backup_count=integer("LOG_BACKUP_COUNT", defaults.log_backup_count),
             log_retention_days=integer("LOG_RETENTION_DAYS", defaults.log_retention_days),
@@ -214,6 +217,15 @@ class Settings:
             raise ConfigurationError("MIN_OPPORTUNITY_SCORE must not exceed 100")
         if self.log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ConfigurationError("LOG_LEVEL is invalid")
+        log_path = PurePath(self.operational_log_path)
+        if (
+            log_path.is_absolute()
+            or ".." in log_path.parts
+            or len(log_path.parts) != 2
+            or log_path.parts[0] != "logs"
+            or not log_path.name.endswith(".log")
+        ):
+            raise ConfigurationError("OPERATIONAL_LOG_PATH must be logs/<name>.log")
         if self.telegram_enabled and (not self.telegram_bot_token or not self.telegram_chat_id):
             raise ConfigurationError(
                 "Telegram token and chat id are required when Telegram is enabled"

@@ -9,7 +9,7 @@ from typing import Protocol
 
 from .binance_core import fetch_batch_window
 from .binance_http import BatchDeadline, BinanceHttpClient, ContractError
-from .book import BookGateResult, fetch_and_gate_books
+from .book import BookGateResult, parse_and_gate_books
 from .candle_metrics import CandleMetrics, MetricError, calculate_candle_metrics, liquidity_gate
 from .config import Settings
 from .domain import Result
@@ -17,7 +17,7 @@ from .klines import Candle, KlineCollector
 from .liquidity import LiquidityGateResult, parse_and_filter_tickers
 from .open_interest import OpenInterestChange, collect_open_interest_changes
 from .orchestration import PipelineSnapshot
-from .premium import PremiumGateResult, fetch_and_gate_premiums
+from .premium import PremiumGateResult, parse_and_gate_premiums
 from .scoring import assemble_enriched_candidates, rank_final_candidates, score_enriched_candidates
 from .selection import UniverseCandidate, build_market_context, score_universe, select_preliminary
 from .universe import ExchangeInfoCache, ExchangeSnapshot, parse_exchange_info
@@ -247,25 +247,31 @@ class ProductionPipelineSources:
     async def books(
         self, symbols: tuple[str, ...], *, reference_time_ms: int, deadline: BatchDeadline
     ) -> BookGateResult:
-        return await fetch_and_gate_books(
-            client=self._client,
+        del reference_time_ms
+        payload = await self._client.get_json(
+            "/fapi/v1/ticker/bookTicker", documented_weight=5, params=None, deadline=deadline
+        )
+        return parse_and_gate_books(
+            payload,
             universe=symbols,
-            reference_time_ms=reference_time_ms,
+            reference_time_ms=self._now_ms(),
             maximum_age_ms=self._settings.market_snapshot_max_age_seconds * 1_000,
             maximum_spread_bps=self._settings.max_spread_bps,
             minimum_top_book_notional=self._settings.min_top_book_notional,
-            deadline=deadline,
         )
 
     async def premiums(
         self, symbols: tuple[str, ...], *, reference_time_ms: int, deadline: BatchDeadline
     ) -> PremiumGateResult:
-        return await fetch_and_gate_premiums(
-            client=self._client,
+        del reference_time_ms
+        payload = await self._client.get_json(
+            "/fapi/v1/premiumIndex", documented_weight=10, params=None, deadline=deadline
+        )
+        return parse_and_gate_premiums(
+            payload,
             symbols=symbols,
-            reference_time_ms=reference_time_ms,
+            reference_time_ms=self._now_ms(),
             maximum_age_ms=self._settings.market_snapshot_max_age_seconds * 1_000,
-            deadline=deadline,
         )
 
     async def open_interest(
