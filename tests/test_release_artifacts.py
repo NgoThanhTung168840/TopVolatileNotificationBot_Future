@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,9 +17,11 @@ class ReleaseArtifactTests(unittest.TestCase):
             "LICENSE",
             "CHANGELOG.md",
             "deploy/top-futures-notification-bot.service",
+            "deploy/README.md",
+            "deploy/top-futures-notification-bot.env.example",
             "docs/09-release-acceptance.md",
             "scripts/release_smoke.py",
-            "scripts/generate_sbom.py",
+            "scripts/check_licenses.py",
         )
         self.assertTrue(all((ROOT / path).is_file() for path in required))
         acceptance = (ROOT / "docs/09-release-acceptance.md").read_text(encoding="utf-8")
@@ -34,3 +38,42 @@ class ReleaseArtifactTests(unittest.TestCase):
         )
         self.assertIn('"mode": "fixture"', result.stdout)
         self.assertIn('"account_or_order_calls": 0', result.stdout)
+
+    def test_d8_deployment_is_nonroot_writable_and_health_checked(self) -> None:
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("USER bot", dockerfile)
+        self.assertIn('VOLUME ["/app/logs"]', dockerfile)
+        self.assertIn("HEALTHCHECK", dockerfile)
+        unit = (ROOT / "deploy/top-futures-notification-bot.service").read_text(encoding="utf-8")
+        self.assertIn("User=topfutures", unit)
+        self.assertIn("ExecStartPre=", unit)
+        self.assertIn("ReadWritePaths=/opt/top-futures-notification-bot/logs", unit)
+
+    def test_d8_cyclonedx_artifact_is_standard_and_transitive(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            sbom = Path(directory) / "sbom.cdx.json"
+            cyclonedx = Path(sys.executable).with_name(
+                "cyclonedx-py.exe" if sys.platform == "win32" else "cyclonedx-py"
+            )
+            subprocess.run(
+                [
+                    str(cyclonedx),
+                    "environment",
+                    "--output-format",
+                    "JSON",
+                    "--output-file",
+                    str(sbom),
+                ],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            payload = json.loads(sbom.read_text(encoding="utf-8"))
+        self.assertEqual(payload["bomFormat"], "CycloneDX")
+        self.assertIn(payload["specVersion"], {"1.5", "1.6", "1.7"})
+        components = payload["components"]
+        self.assertGreater(len(components), 10)
+        names = {component["name"].lower() for component in components}
+        self.assertIn("httpx", names)
+        self.assertIn("httpcore", names)

@@ -40,9 +40,19 @@ jobs:
         run: |
           python scripts/release_smoke.py
           python -m pip check
-          python scripts/generate_sbom.py
+          mkdir -p dist
+          cyclonedx-py environment --output-format JSON --output-file dist/sbom.cdx.json
+          pip-audit --require-hashes -r requirements-dev.lock
+          pip-licenses --format=json --output-file=dist/licenses.json
+          python scripts/check_licenses.py dist/licenses.json
+      - name: Build and validate container
+        run: |
+          docker build -t top-futures-notification-bot:ci .
+          docker run --rm -e TOP_FUTURES_RUN_SERVICE=false top-futures-notification-bot:ci
       - name: Upload release evidence
         uses: actions/upload-artifact@v4
         with:
           name: sbom
-          path: dist/sbom.json
+          path: |
+            dist/sbom.cdx.json
+            dist/licenses.json

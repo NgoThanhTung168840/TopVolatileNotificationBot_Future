@@ -10,6 +10,7 @@ Group=topfutures
 WorkingDirectory=/opt/top-futures-notification-bot
 EnvironmentFile=/etc/top-futures-notification-bot.env
 Environment=TOP_FUTURES_RUN_SERVICE=true
+ExecStartPre=/usr/bin/env TOP_FUTURES_RUN_SERVICE=false /opt/top-futures-notification-bot/.venv/bin/top-futures-notification-bot
 ExecStart=/opt/top-futures-notification-bot/.venv/bin/top-futures-notification-bot
 Restart=on-failure
 RestartSec=10

@@ -47,7 +47,7 @@ def tracked_files(root: Path) -> tuple[Path, ...]:
 def scan_repository(root: Path) -> tuple[Finding, ...]:
     findings: list[Finding] = []
     for path in tracked_files(root):
-        if path.suffix.lower() in BINARY_SUFFIX_ALLOWLIST:
+        if not path.is_file() or path.suffix.lower() in BINARY_SUFFIX_ALLOWLIST:
             continue
         content = path.read_text(encoding="utf-8")
         for rule, pattern in RULES.items():

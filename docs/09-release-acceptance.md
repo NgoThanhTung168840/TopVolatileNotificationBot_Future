@@ -17,7 +17,10 @@ Operational logs are opt-in and restricted to `logs/<name>.log`, 10 MB × 3 back
 ```powershell
 python scripts/release_smoke.py
 python scripts/release_smoke.py --live
-python scripts/generate_sbom.py
+cyclonedx-py environment --output-format JSON --output-file dist/sbom.cdx.json
+pip-audit --require-hashes -r requirements-dev.lock
+pip-licenses --format=json --output-file=dist/licenses.json
+python scripts/check_licenses.py dist/licenses.json
 python scripts/security_scan.py
 python -m pip check
 python -m pytest --cov --cov-report=term-missing
@@ -27,7 +30,8 @@ The live command prints counts and contract status only; it calls only Binance p
 
 ## Go / no-go checklist
 
-- [x] Package, wheel/sdist, container and systemd unit defined.
+- [x] Package, wheel/sdist, non-root container and verified systemd installation defined.
+- [x] Standard CycloneDX SBOM, pinned vulnerability audit and fail-closed license policy automated.
 - [x] Static endpoint/secret policy and fixture smoke automated.
 - [x] No account/order endpoint or Binance API key.
 - [ ] Reconcile 30 live snapshots.
