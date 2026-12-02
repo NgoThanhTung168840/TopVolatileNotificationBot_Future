@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import traceback
 from collections.abc import Iterable, Mapping, Sequence
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, quote_plus
 
@@ -105,3 +108,30 @@ def configure_logging(level: str, secrets: Iterable[str] = ()) -> logging.Logger
     handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
     logger.addHandler(handler)
     return logger
+
+
+def add_rotating_file_handler(
+    logger: logging.Logger,
+    *,
+    path: Path,
+    max_file_mb: int,
+    backup_count: int,
+    retention_days: int,
+    secrets: Iterable[str] = (),
+    epoch_seconds: float | None = None,
+) -> None:
+    """Attach bounded operational logging and prune only this log's numbered siblings."""
+    if max_file_mb <= 0 or backup_count <= 0 or retention_days <= 0:
+        raise ValueError("file log limits must be positive")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        path, maxBytes=max_file_mb * 1024 * 1024, backupCount=backup_count, encoding="utf-8"
+    )
+    handler.addFilter(RedactingFilter(secrets))
+    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    logger.addHandler(handler)
+    cutoff = (time.time() if epoch_seconds is None else epoch_seconds) - retention_days * 86_400
+    for candidate in path.parent.glob(f"{path.name}.*"):
+        suffix = candidate.name.removeprefix(path.name + ".")
+        if suffix.isdigit() and candidate.stat().st_mtime < cutoff:
+            candidate.unlink()
