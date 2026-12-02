@@ -16,11 +16,11 @@ from top_futures_notification_bot.telegram import DeliveryResult
 AS_OF = 1_796_259_900_000
 
 
-def snapshot(*, attempted: int = 10, successful: int = 10) -> PipelineSnapshot:
+def snapshot(*, attempted: int = 10, successful: int = 10, universe: int = 500) -> PipelineSnapshot:
     return PipelineSnapshot(
         (),
         MarketContext(MarketBreadth(0, 0, 0, None, 0), None, None),
-        500,
+        universe,
         0,
         attempted,
         successful,
@@ -49,6 +49,14 @@ class Delivery:
         return DeliveryResult(
             self.success, len(parts) if self.success else 0, len(parts), None if self.success else 1
         )
+
+
+class Admin:
+    def __init__(self) -> None:
+        self.alerts: list[tuple[str, str, int]] = []
+
+    async def alert(self, *, code: str, detail: str, partial_parts: int = 0) -> None:
+        self.alerts.append((code, detail, partial_parts))
 
 
 class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
@@ -91,6 +99,42 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
                 await app.run(as_of_ms=AS_OF, deadline=BatchDeadline.after(10)),
                 BatchOutcome.FAILED_TECHNICAL,
             )
+
+    async def test_empty_universe_is_valid_heartbeat(self) -> None:
+        app, _ = self.make(Pipeline(snapshot(attempted=0, successful=0, universe=0)), Delivery())
+        self.assertEqual(
+            await app.run(as_of_ms=AS_OF, deadline=BatchDeadline.after(10)),
+            BatchOutcome.SUCCESS_HEARTBEAT,
+        )
+
+    async def test_hard_deadline_cancels_pipeline_and_alerts_without_commit(self) -> None:
+        cancelled = asyncio.Event()
+
+        class SlowPipeline:
+            async def build(self, *, as_of_ms: int, deadline: BatchDeadline) -> PipelineSnapshot:
+                try:
+                    await asyncio.Event().wait()
+                    raise AssertionError("unreachable")
+                finally:
+                    cancelled.set()
+
+        admin = Admin()
+        state = ReportState()
+        state.commit(state.project(("OLD",)))
+        app = BatchOrchestrator(
+            pipeline=SlowPipeline(),
+            delivery=Delivery(),
+            admin=admin,
+            state=state,
+            display_timezone="UTC",
+        )
+        outcome = await app.run(as_of_ms=AS_OF, deadline=BatchDeadline.after(0.01))
+        self.assertEqual(outcome, BatchOutcome.FAILED_TECHNICAL)
+        self.assertTrue(cancelled.is_set())
+        self.assertIn("OLD", state.committed)
+        self.assertEqual(admin.alerts[0][0], "BATCH_DEADLINE")
+        pending = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        self.assertEqual(pending, [])
 
     async def test_no_overlap(self) -> None:
         gate = asyncio.Event()
