@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from .binance_http import ContractError
+
+_SYMBOL = re.compile(r"^[A-Z0-9_]{2,40}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,17 +36,23 @@ def parse_exchange_info(payload: Any) -> ExchangeSnapshot:
     if not isinstance(symbols_raw, list) or not isinstance(limits_raw, list):
         raise ContractError("exchangeInfo is missing symbols or rateLimits")
 
-    request_weight_limit: int | None = None
+    matched_limits: list[int] = []
     for raw in limits_raw:
         if not isinstance(raw, dict):
             continue
-        if raw.get("rateLimitType") == "REQUEST_WEIGHT" and raw.get("interval") == "MINUTE":
+        if (
+            raw.get("rateLimitType") == "REQUEST_WEIGHT"
+            and raw.get("interval") == "MINUTE"
+            and raw.get("intervalNum") == 1
+        ):
             limit = raw.get("limit")
             if isinstance(limit, int) and limit > 0:
-                request_weight_limit = limit
-                break
-    if request_weight_limit is None:
+                matched_limits.append(limit)
+    if not matched_limits:
         raise ContractError("exchangeInfo lacks a minute REQUEST_WEIGHT limit")
+    if len(matched_limits) != 1:
+        raise ContractError("exchangeInfo contains duplicate minute REQUEST_WEIGHT limits")
+    request_weight_limit = matched_limits[0]
 
     universe: dict[str, SymbolSpec] = {}
     for raw in symbols_raw:
@@ -57,6 +67,8 @@ def parse_exchange_info(payload: Any) -> ExchangeSnapshot:
             contract_type=raw["contractType"],
             status=raw["status"],
         )
+        if _SYMBOL.fullmatch(spec.symbol) is None:
+            raise ContractError("exchangeInfo symbol has an invalid format")
         if (
             spec.quote_asset == "USDT"
             and spec.contract_type == "PERPETUAL"
@@ -67,7 +79,9 @@ def parse_exchange_info(payload: Any) -> ExchangeSnapshot:
             universe[spec.symbol] = spec
     if not universe:
         raise ContractError("exchangeInfo produced an empty eligible universe")
-    return ExchangeSnapshot(symbols=universe, request_weight_limit=request_weight_limit)
+    return ExchangeSnapshot(
+        symbols=MappingProxyType(dict(universe)), request_weight_limit=request_weight_limit
+    )
 
 
 Loader = Callable[[], Awaitable[ExchangeSnapshot]]

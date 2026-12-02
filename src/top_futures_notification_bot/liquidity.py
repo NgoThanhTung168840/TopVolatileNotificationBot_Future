@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Any
 
 from .binance_http import ContractError
@@ -19,17 +20,25 @@ class Ticker24h:
     close_time_ms: int
 
 
+@dataclass(frozen=True, slots=True)
+class LiquidityGateResult:
+    eligible: Mapping[str, Ticker24h]
+    below_minimum: frozenset[str]
+    missing: frozenset[str]
+
+
 def parse_and_filter_tickers(
     payload: Any,
     *,
     universe: Mapping[str, SymbolSpec],
     minimum_quote_volume: Decimal,
-) -> Mapping[str, Ticker24h]:
+) -> LiquidityGateResult:
     if minimum_quote_volume < 0:
         raise ValueError("minimum quote volume must not be negative")
     if not isinstance(payload, list):
         raise ContractError("24h ticker response must be an array")
     eligible: dict[str, Ticker24h] = {}
+    below_minimum: set[str] = set()
     seen: set[str] = set()
     mapped_universe_records = 0
     for raw in payload:
@@ -53,6 +62,12 @@ def parse_and_filter_tickers(
             raise ContractError("24h ticker quoteVolume must not be negative")
         if quote_volume >= minimum_quote_volume:
             eligible[symbol] = Ticker24h(symbol, quote_volume, close_time)
+        else:
+            below_minimum.add(symbol)
     if mapped_universe_records == 0:
         raise ContractError("24h ticker did not map any universe symbols")
-    return eligible
+    return LiquidityGateResult(
+        eligible=MappingProxyType(dict(eligible)),
+        below_minimum=frozenset(below_minimum),
+        missing=frozenset(universe).difference(seen),
+    )

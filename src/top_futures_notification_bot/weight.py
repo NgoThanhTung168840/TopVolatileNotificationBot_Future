@@ -39,6 +39,7 @@ class RequestWeightGovernor:
             (Decimal(limit) * (Decimal("1") - headroom)).to_integral_value(rounding=ROUND_FLOOR)
         )
         self._used = 0
+        self._interval_started_at = monotonic()
         self._suspended_until = 0.0
         self._monotonic = monotonic
         self._lock = asyncio.Lock()
@@ -47,6 +48,7 @@ class RequestWeightGovernor:
         if weight < 0:
             raise ValueError("request weight must not be negative")
         async with self._lock:
+            self._reset_if_needed_unlocked()
             projected = self._used + weight
             if projected > self._usable:
                 raise WeightBudgetExceeded(
@@ -65,6 +67,7 @@ class RequestWeightGovernor:
         if observed < 0:
             return await self.snapshot()
         async with self._lock:
+            self._reset_if_needed_unlocked()
             self._used = max(self._used, observed)
             return self._snapshot_unlocked()
 
@@ -80,7 +83,16 @@ class RequestWeightGovernor:
 
     async def snapshot(self) -> WeightSnapshot:
         async with self._lock:
+            self._reset_if_needed_unlocked()
             return self._snapshot_unlocked()
+
+    def _reset_if_needed_unlocked(self) -> None:
+        now = self._monotonic()
+        elapsed = now - self._interval_started_at
+        if elapsed >= 60:
+            intervals = int(elapsed // 60)
+            self._interval_started_at += intervals * 60
+            self._used = 0
 
     def _snapshot_unlocked(self) -> WeightSnapshot:
         return WeightSnapshot(

@@ -27,6 +27,8 @@ class UniverseTests(unittest.IsolatedAsyncioTestCase):
         snapshot = parse_exchange_info(load_json("binance/exchange_info/success.json"))
         self.assertEqual(set(snapshot.symbols), {"BTCUSDT", "ETHUSDT"})
         self.assertEqual(snapshot.request_weight_limit, 2400)
+        with self.assertRaises(TypeError):
+            snapshot.symbols["X"] = snapshot.symbols["BTCUSDT"]  # type: ignore[index]
 
     def test_contract_errors_for_missing_fields_and_empty_universe(self) -> None:
         payloads: tuple[object, ...] = (
@@ -58,6 +60,30 @@ class UniverseTests(unittest.IsolatedAsyncioTestCase):
                 "rateLimits": [
                     {"rateLimitType": "REQUEST_WEIGHT", "interval": "MINUTE", "limit": 0}
                 ],
+            },
+            {
+                "symbols": base["symbols"],
+                "rateLimits": [
+                    {
+                        "rateLimitType": "REQUEST_WEIGHT",
+                        "interval": "MINUTE",
+                        "intervalNum": 2,
+                        "limit": 2400,
+                    }
+                ],
+            },
+            {
+                "symbols": base["symbols"],
+                "rateLimits": base["rateLimits"] + base["rateLimits"],
+            },
+            {
+                "symbols": [
+                    {
+                        **base["symbols"][0],
+                        "symbol": "btc/usdt",
+                    }
+                ],
+                "rateLimits": base["rateLimits"],
             },
         ]
         for payload in variants:
@@ -93,7 +119,19 @@ class UniverseTests(unittest.IsolatedAsyncioTestCase):
             universe=snapshot.symbols,
             minimum_quote_volume=Decimal("20000000"),
         )
-        self.assertEqual(set(result), {"BTCUSDT"})
+        self.assertEqual(set(result.eligible), {"BTCUSDT"})
+        self.assertEqual(result.below_minimum, frozenset({"ETHUSDT"}))
+        self.assertEqual(result.missing, frozenset())
+        with self.assertRaises(TypeError):
+            result.eligible["ETHUSDT"] = result.eligible["BTCUSDT"]  # type: ignore[index]
+
+        only_btc = parse_and_filter_tickers(
+            [load_json("binance/ticker_24h/success.json")[0]],
+            universe=snapshot.symbols,
+            minimum_quote_volume=Decimal("20000000"),
+        )
+        self.assertEqual(only_btc.missing, frozenset({"ETHUSDT"}))
+        self.assertEqual(only_btc.below_minimum, frozenset())
 
     def test_ticker_contract_failure(self) -> None:
         snapshot = parse_exchange_info(load_json("binance/exchange_info/success.json"))
