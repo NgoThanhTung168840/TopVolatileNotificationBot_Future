@@ -112,6 +112,8 @@ class ScoringTests(unittest.TestCase):
         universe: dict[str, UniverseCandidate] = {}
         for raw in fixture["raw_candidates"]:
             symbol = str(raw["symbol"])
+            self.assertGreaterEqual(Decimal(str(raw["volume"])), Decimal("100000"))
+            self.assertLessEqual(Decimal(str(raw["spread"])), Decimal("5"))
             metric = replace(
                 calculate_candle_metrics(candle_series()),
                 swing_1m=Decimal(str(raw["swing"])),

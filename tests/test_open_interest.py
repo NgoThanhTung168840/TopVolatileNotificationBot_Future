@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import unittest
 from decimal import Decimal
 
@@ -31,13 +32,35 @@ def point(time: int, value: str, symbol: str = "BTCUSDT") -> dict[str, object]:
 class OpenInterestTests(unittest.TestCase):
     def parse(self, payload: object):  # type: ignore[no-untyped-def]
         return parse_open_interest_history(
-            payload, symbol="BTCUSDT", as_of_ms=AS_OF, stale_tolerance_ms=90_000
+            payload,
+            symbol="BTCUSDT",
+            as_of_ms=AS_OF,
+            reference_time_ms=AS_OF,
+            stale_tolerance_ms=90_000,
         )
 
     def test_d5_oi_01_reversed_order_and_signed_change(self) -> None:
         result = self.parse([point(AS_OF, "110"), point(PRIOR, "100")])
         self.assertEqual(result.change_percent, Decimal("10.0"))
         self.assertEqual((result.prior_time_ms, result.current_time_ms), (PRIOR, AS_OF))
+
+    def test_reference_time_is_required_and_plausible_across_public_api(self) -> None:
+        for callable_ in (
+            parse_open_interest_history,
+            fetch_open_interest_change,
+            collect_open_interest_changes,
+        ):
+            parameter = inspect.signature(callable_).parameters["reference_time_ms"]
+            self.assertIs(parameter.default, inspect.Parameter.empty)
+        for invalid in (True, 0, "1796259900000"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse_open_interest_history(
+                    [point(PRIOR, "100"), point(AS_OF, "110")],
+                    symbol="BTCUSDT",
+                    as_of_ms=AS_OF,
+                    reference_time_ms=invalid,  # type: ignore[arg-type]
+                    stale_tolerance_ms=90_000,
+                )
 
     def test_d5_oi_02_missing_duplicate_stale_zero_and_ambiguous(self) -> None:
         cases = (
@@ -95,7 +118,11 @@ class OpenInterestTests(unittest.TestCase):
             self.parse(wrong_field)
         with self.assertRaises(ValueError):
             parse_open_interest_history(
-                [], symbol="BTCUSDT", as_of_ms=AS_OF, stale_tolerance_ms=90_001
+                [],
+                symbol="BTCUSDT",
+                as_of_ms=AS_OF,
+                reference_time_ms=AS_OF,
+                stale_tolerance_ms=90_001,
             )
         with self.assertRaises(OpenInterestContractError) as context:
             self.parse({})
@@ -120,6 +147,7 @@ class OpenInterestFetchTests(unittest.IsolatedAsyncioTestCase):
             client=client,
             symbol="BTCUSDT",
             as_of_ms=AS_OF,
+            reference_time_ms=AS_OF + 90_000,
             stale_tolerance_ms=90_000,
             deadline=BatchDeadline.after(10, monotonic=clock),
         )
@@ -140,6 +168,28 @@ class OpenInterestFetchTests(unittest.IsolatedAsyncioTestCase):
         assert isinstance(end_time, int)
         self.assertLessEqual(end_time, AS_OF)
 
+        stale_transport = FakeTransport(
+            [HttpResponse(200, {}, [point(PRIOR, "100"), point(AS_OF, "110")])]
+        )
+        stale_client = BinanceHttpClient(
+            transport=stale_transport,
+            governor=RequestWeightGovernor(
+                limit=100, headroom=Decimal("0.25"), monotonic=clock, epoch_seconds=clock
+            ),
+            max_retries=0,
+            circuit=IpBanCircuit(monotonic=clock),
+        )
+        stale = await fetch_open_interest_change(
+            client=stale_client,
+            symbol="BTCUSDT",
+            as_of_ms=AS_OF,
+            reference_time_ms=AS_OF + 90_001,
+            stale_tolerance_ms=90_000,
+            deadline=BatchDeadline.after(10, monotonic=clock),
+        )
+        self.assertFalse(stale.is_success)
+        self.assertEqual(stale.reason, ReasonCode.STALE_OI)
+
     async def test_collector_caps_enrichment_at_twenty(self) -> None:
         clock = MutableClock()
         payload = [point(PRIOR, "100", "A"), point(AS_OF, "110", "A")]
@@ -156,6 +206,7 @@ class OpenInterestFetchTests(unittest.IsolatedAsyncioTestCase):
             client=client,
             symbols=["A"],
             as_of_ms=AS_OF,
+            reference_time_ms=AS_OF,
             stale_tolerance_ms=90_000,
             deadline=BatchDeadline.after(10, monotonic=clock),
         )
@@ -165,6 +216,7 @@ class OpenInterestFetchTests(unittest.IsolatedAsyncioTestCase):
                 client=client,
                 symbols=[f"S{i}" for i in range(21)],
                 as_of_ms=AS_OF,
+                reference_time_ms=AS_OF,
                 stale_tolerance_ms=90_000,
                 deadline=BatchDeadline.after(10, monotonic=clock),
             )
