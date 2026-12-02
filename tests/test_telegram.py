@@ -39,6 +39,9 @@ class Transport:
         assert isinstance(response, TelegramResponse)
         return response
 
+    async def aclose(self) -> None:
+        return None
+
 
 class TelegramTests(unittest.IsolatedAsyncioTestCase):
     def sender(self, responses: list[Any], clock: Clock) -> tuple[TelegramSender, Transport]:

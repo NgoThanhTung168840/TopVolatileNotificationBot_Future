@@ -7,6 +7,17 @@ from top_futures_notification_bot.config import ConfigurationError, Settings
 
 
 class SettingsTests(unittest.TestCase):
+    def test_operational_log_path_is_bounded(self) -> None:
+        self.assertEqual(Settings.from_env({}).operational_log_path, "logs/service.log")
+        for invalid in ("service.log", "../service.log", "logs/sub/service.log", "C:/logs/x.log"):
+            with self.subTest(invalid=invalid), self.assertRaises(ConfigurationError):
+                Settings.from_env({"OPERATIONAL_LOG_PATH": invalid})
+        configured = Settings.from_env(
+            {"FILE_LOG_ENABLED": "true", "OPERATIONAL_LOG_PATH": "logs/ops.log"}
+        )
+        self.assertTrue(configured.file_log_enabled)
+        self.assertEqual(configured.operational_log_path, "logs/ops.log")
+
     def test_d1_cfg_01_approved_defaults(self) -> None:
         settings = Settings.from_env({})
         self.assertEqual(settings.min_24h_quote_volume, Decimal("20000000"))

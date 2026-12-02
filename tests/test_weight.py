@@ -15,6 +15,17 @@ class MutableClock:
 
 
 class WeightTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exchange_limit_reconciliation_preserves_usage_and_headroom(self) -> None:
+        clock = MutableClock()
+        governor = RequestWeightGovernor(
+            limit=2400, headroom=Decimal("0.25"), monotonic=clock, epoch_seconds=clock
+        )
+        await governor.reserve(100)
+        lowered = await governor.update_limit(1200)
+        self.assertEqual((lowered.limit, lowered.used, lowered.usable), (1200, 100, 900))
+        raised = await governor.update_limit(3000)
+        self.assertEqual((raised.limit, raised.used, raised.usable), (3000, 100, 2250))
+
     async def test_d2_wgt_01_headroom_and_retry_accounting(self) -> None:
         clock = MutableClock()
         governor = RequestWeightGovernor(limit=100, headroom=Decimal("0.25"), monotonic=clock)
