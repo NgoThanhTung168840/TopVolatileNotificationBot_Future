@@ -23,4 +23,3 @@ ReadWritePaths=/opt/top-futures-notification-bot/logs
 
 [Install]
 WantedBy=multi-user.target
-

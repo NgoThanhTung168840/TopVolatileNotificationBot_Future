@@ -14,4 +14,3 @@
 
 External gates still outstanding: 30-snapshot reconciliation, 3–7 day pilot, Telegram canary,
 token rotation rehearsal and explicit production approval.
-

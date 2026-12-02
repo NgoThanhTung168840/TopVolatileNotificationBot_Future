@@ -44,4 +44,3 @@ The live command prints counts and contract status only; it calls only Binance p
 - [ ] Operator explicitly approves production.
 
 Unchecked items are external gates. Release remains **NO-GO** until performed with real evidence and approved; CI does not simulate them.
-
