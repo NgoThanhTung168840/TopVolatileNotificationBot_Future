@@ -36,7 +36,7 @@ class MarketBreadth:
     up: int
     down: int
     flat: int
-    median_swing_5m: Decimal
+    median_swing_5m: Decimal | None
     rvol_above_two: int
 
 
@@ -58,7 +58,7 @@ def score_universe(
     candidates: Mapping[str, UniverseCandidate],
 ) -> Mapping[str, PreliminaryCandidate]:
     if not candidates:
-        raise ValueError("eligible universe must not be empty")
+        return {}
     swing_pct = average_rank_percentiles(
         {symbol: candidate.metrics.swing_5m for symbol, candidate in candidates.items()}
     )
@@ -133,14 +133,12 @@ def build_market_context(
     *,
     all_candle_metrics: Mapping[str, CandleMetrics],
 ) -> MarketContext:
-    if not eligible:
-        raise ValueError("market breadth requires eligible candidates")
     metrics = [candidate.metrics for candidate in eligible.values()]
     breadth = MarketBreadth(
         up=sum(metric.return_5m > 0 for metric in metrics),
         down=sum(metric.return_5m < 0 for metric in metrics),
         flat=sum(metric.return_5m == 0 for metric in metrics),
-        median_swing_5m=median(metric.swing_5m for metric in metrics),
+        median_swing_5m=(median(metric.swing_5m for metric in metrics) if metrics else None),
         rvol_above_two=sum(metric.rvol > 2 for metric in metrics),
     )
 

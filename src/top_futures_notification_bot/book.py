@@ -52,7 +52,7 @@ def parse_and_gate_books(
     rejected: dict[str, ReasonCode] = {}
     for raw in payload:
         if not isinstance(raw, dict) or not isinstance(raw.get("symbol"), str):
-            raise ContractError("bookTicker record must contain symbol")
+            continue
         symbol = raw["symbol"]
         if symbol not in wanted:
             continue

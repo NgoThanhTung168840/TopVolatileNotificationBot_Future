@@ -8,7 +8,7 @@ from decimal import Decimal
 
 def average_rank_percentiles(values: Mapping[str, Decimal]) -> Mapping[str, Decimal]:
     if not values:
-        raise ValueError("percentile input must not be empty")
+        return {}
     if any(not value.is_finite() for value in values.values()):
         raise ValueError("percentile values must be finite")
     count = len(values)

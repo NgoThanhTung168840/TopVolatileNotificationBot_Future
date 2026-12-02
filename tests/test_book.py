@@ -96,10 +96,12 @@ class BookTests(unittest.TestCase):
         self.assertEqual(rejected.rejected["BTCUSDT"], ReasonCode.LOW_TOP_BOOK_NOTIONAL)
 
     def test_book_contract_and_threshold_adversarial(self) -> None:
-        invalid_payloads: tuple[object, ...] = ({}, [1], [{"symbol": 1}])
-        for payload in invalid_payloads:
-            with self.assertRaises(ContractError):
-                self.gate(payload)
+        with self.assertRaises(ContractError):
+            self.gate({})
+        quarantined = self.gate([1, {"symbol": 1}, {"symbol": "UNRELATED", "bidPrice": None}])
+        self.assertEqual(quarantined.rejected["BTCUSDT"], ReasonCode.MISSING_BOOK)
+        requested_malformed = self.gate([{"symbol": "BTCUSDT"}])
+        self.assertEqual(requested_malformed.rejected["BTCUSDT"], ReasonCode.INVALID_BOOK)
         with self.assertRaises(ValueError):
             parse_and_gate_books(
                 [],

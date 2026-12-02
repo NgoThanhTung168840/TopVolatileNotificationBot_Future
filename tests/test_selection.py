@@ -67,8 +67,7 @@ class PercentileTests(unittest.TestCase):
         random.Random(42).shuffle(items)
         self.assertEqual(average_rank_percentiles(dict(items)), expected)
         self.assertTrue(all(Decimal("0") <= value <= Decimal("100") for value in expected.values()))
-        with self.assertRaises(ValueError):
-            average_rank_percentiles({})
+        self.assertEqual(average_rank_percentiles({}), {})
 
 
 class SelectionTests(unittest.TestCase):
@@ -147,4 +146,17 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(context.breadth.median_swing_5m, Decimal(expected["median_swing"]))
         self.assertEqual(context.breadth.rvol_above_two, expected["rvol_above_two"])
         self.assertIsNotNone(context.btc)
+        self.assertIsNone(context.eth)
+
+    def test_empty_universe_is_defined_heartbeat_success(self) -> None:
+        self.assertEqual(score_universe({}), {})
+        self.assertEqual(select_preliminary({}), ())
+        context = build_market_context({}, all_candle_metrics={})
+        self.assertEqual(
+            (context.breadth.up, context.breadth.down, context.breadth.flat),
+            (0, 0, 0),
+        )
+        self.assertIsNone(context.breadth.median_swing_5m)
+        self.assertEqual(context.breadth.rvol_above_two, 0)
+        self.assertIsNone(context.btc)
         self.assertIsNone(context.eth)
