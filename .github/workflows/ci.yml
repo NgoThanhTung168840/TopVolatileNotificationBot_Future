@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project and quality tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip install --no-deps -e .
+      - name: Ruff
+        run: ruff format --check . && ruff check .
+      - name: Mypy
+        run: python -m mypy
+      - name: Tests and coverage
+        run: pytest --cov --cov-report=term-missing
+      - name: Compile package
+        run: python -m compileall -q src
+      - name: Static endpoint and secret policy
+        run: python scripts/security_scan.py

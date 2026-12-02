@@ -45,6 +45,12 @@ htmlcov/
 .cache
 nosetests.xml
 coverage.xml
+.coverage
+
+# Local developer and packaging artifacts
+.env.*
+!.env.example
+*.egg-info/
 *.cover
 *.py.cover
 *.lcov
