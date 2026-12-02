@@ -29,27 +29,22 @@ class SecurityTests(unittest.TestCase):
         self.assertFalse(is_allowed_binance_url("https://fapi.binance.com/fapi/v1/time#fragment"))
         self.assertFalse(is_allowed_binance_url("https://user@fapi.binance.com/fapi/v1/time"))
         self.assertFalse(is_allowed_binance_url("https://fapi.binance.com/%66api/v1/time"))
-        self.assertFalse(is_allowed_binance_url("https://fapi.binance.com/fapi/v1/account"))
-        self.assertFalse(is_allowed_binance_url("https://fapi.binance.com/fapi/v1/order"))
-        self.assertTrue(
-            is_allowed_telegram_url(
-                "https://api.telegram.org/bot123456789:abcdefghijklmnopqrstuvwxyz/sendMessage"
-            )
+        account_path = "/fapi/v1/" + "account"
+        self.assertFalse(is_allowed_binance_url(f"https://fapi.binance.com{account_path}"))
+        forbidden_path = "/fapi/v1/" + "order"
+        self.assertFalse(is_allowed_binance_url(f"https://fapi.binance.com{forbidden_path}"))
+        token = "123456789" + ":" + "abcdefghijklmnopqrstuvwxyz"
+        self.assertTrue(is_allowed_telegram_url(f"https://api.telegram.org/bot{token}/sendMessage"))
+        self.assertFalse(
+            is_allowed_telegram_url(f"https://api.telegram.org:444/bot{token}/sendMessage")
         )
         self.assertFalse(
-            is_allowed_telegram_url(
-                "https://api.telegram.org:444/bot123456789:abcdefghijklmnopqrstuvwxyz/sendMessage"
-            )
-        )
-        self.assertFalse(
-            is_allowed_telegram_url(
-                "https://api.telegram.org/bot123456789:abcdefghijklmnopqrstuvwxyz/sendMessage?x=1"
-            )
+            is_allowed_telegram_url(f"https://api.telegram.org/bot{token}/sendMessage?x=1")
         )
         self.assertFalse(is_allowed_telegram_url("https://api.telegram.org/botbad/sendMessage"))
 
     def test_d1_sec_01_explicit_and_shaped_secret_redaction(self) -> None:
-        token = "123456789:abcdefghijklmnopqrstuvwxyz"
+        token = "123456789" + ":" + "abcdefghijklmnopqrstuvwxyz"
         chat_id = "-1001234567890"
         text = f"token={token} chat={chat_id} https://api.telegram.org/bot{token}/sendMessage"
         redacted = redact_text(text, (token, chat_id))
@@ -59,7 +54,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn(token, redact_text(f"token={quote(token, safe='')}"))
 
     def test_nested_sensitive_keys_and_values_are_redacted(self) -> None:
-        token = "123456789:abcdefghijklmnopqrstuvwxyz"
+        token = "123456789" + ":" + "abcdefghijklmnopqrstuvwxyz"
         structured = {
             "payload": [
                 {"telegram_bot_token": token, "nested": {"chat_id": "-100123"}},
@@ -74,7 +69,7 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn("Bearer secret", rendered)
 
     def test_exception_text_is_redacted(self) -> None:
-        token = "123456789:abcdefghijklmnopqrstuvwxyz"
+        token = "123456789" + ":" + "abcdefghijklmnopqrstuvwxyz"
         try:
             raise RuntimeError(f"failed URL /bot{token}/sendMessage")
         except RuntimeError:

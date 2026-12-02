@@ -30,8 +30,5 @@ jobs:
       - name: Compile package
         run: python -m compileall -q src
       - name: Static endpoint and secret policy
-        shell: bash
-        run: |
-          ! grep -R -E '/fapi/.*/(order|account)|X-MBX-APIKEY' src
-          ! grep -R -E '[0-9]{6,12}:[A-Za-z0-9_-]{20,}' src docs README.md
+        run: python scripts/security_scan.py
 

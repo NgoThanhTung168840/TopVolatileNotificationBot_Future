@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -13,6 +14,7 @@ class DomainValidationError(ValueError):
 
 MIN_BINANCE_TIMESTAMP_MS = 946_684_800_000
 MAX_BINANCE_TIMESTAMP_MS = 4_102_444_800_000
+_PLAIN_DECIMAL_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 
 
 def parse_decimal(value: object, *, field_name: str) -> Decimal:
@@ -22,6 +24,13 @@ def parse_decimal(value: object, *, field_name: str) -> Decimal:
         raise DomainValidationError(f"{field_name} must be a finite decimal value")
     if not isinstance(value, (str, int, Decimal)):
         raise DomainValidationError(f"{field_name} has an unsupported type")
+    if isinstance(value, str):
+        normalized = value.strip()
+        if not normalized or _PLAIN_DECIMAL_RE.fullmatch(normalized) is None:
+            raise DomainValidationError(
+                f"{field_name} must use plain decimal notation without separators or exponents"
+            )
+        value = normalized
     try:
         result = Decimal(value)
     except (InvalidOperation, ValueError) as exc:

@@ -16,7 +16,21 @@ class DomainTests(unittest.TestCase):
     def test_d1_dom_01_decimal_parser(self) -> None:
         self.assertEqual(parse_decimal("1.2300", field_name="price"), Decimal("1.2300"))
         self.assertEqual(parse_decimal(10, field_name="count"), Decimal("10"))
-        for invalid in (None, True, 1.2, "NaN", "Infinity", "-Infinity", object()):
+        for invalid in (
+            None,
+            True,
+            1.2,
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "1e3",
+            "1E+3",
+            "1,000.50",
+            "1,5",
+            "",
+            "   ",
+            object(),
+        ):
             with self.subTest(invalid=invalid), self.assertRaises(DomainValidationError):
                 parse_decimal(invalid, field_name="price")
 
