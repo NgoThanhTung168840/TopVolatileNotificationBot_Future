@@ -1,0 +1,11 @@
+{
+  "baseline_volume_5m": "500",
+  "baseline_trades_5m": 50,
+  "current_open": "120",
+  "current_low": "100",
+  "current_high": "130",
+  "current_close": "125",
+  "expected_swing_5m": "30",
+  "expected_return_5m": "4.166666666666666666666666667",
+  "expected_position_5m": "83.33333333333333333333333333"
+}
