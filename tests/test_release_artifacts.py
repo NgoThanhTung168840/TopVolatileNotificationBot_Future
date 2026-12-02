@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             "docs/09-release-acceptance.md",
             "scripts/release_smoke.py",
             "scripts/check_licenses.py",
+            "requirements-runtime.lock",
         )
         self.assertTrue(all((ROOT / path).is_file() for path in required))
         acceptance = (ROOT / "docs/09-release-acceptance.md").read_text(encoding="utf-8")
@@ -42,8 +44,13 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_d8_deployment_is_nonroot_writable_and_health_checked(self) -> None:
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("USER bot", dockerfile)
+        self.assertRegex(
+            dockerfile.splitlines()[0], r"^FROM python:3\.12\.16-slim@sha256:[0-9a-f]{64}"
+        )
         self.assertIn('VOLUME ["/app/logs"]', dockerfile)
         self.assertIn("HEALTHCHECK", dockerfile)
+        self.assertIn("--require-hashes -r requirements-runtime.lock", dockerfile)
+        self.assertIn("--no-deps .", dockerfile)
         unit = (ROOT / "deploy/top-futures-notification-bot.service").read_text(encoding="utf-8")
         self.assertIn("User=topfutures", unit)
         self.assertIn("ExecStartPre=", unit)
@@ -52,9 +59,12 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_d8_cyclonedx_artifact_is_standard_and_transitive(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             sbom = Path(directory) / "sbom.cdx.json"
-            cyclonedx = Path(sys.executable).with_name(
+            adjacent = Path(sys.executable).with_name(
                 "cyclonedx-py.exe" if sys.platform == "win32" else "cyclonedx-py"
             )
+            discovered = shutil.which("cyclonedx-py")
+            cyclonedx = Path(discovered) if discovered else adjacent
+            self.assertTrue(cyclonedx.is_file(), f"cyclonedx-py not found: {cyclonedx}")
             subprocess.run(
                 [
                     str(cyclonedx),

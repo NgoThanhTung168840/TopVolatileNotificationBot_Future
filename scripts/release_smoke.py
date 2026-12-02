@@ -27,14 +27,30 @@ def _fetch(client: httpx.Client, path: str, deadline: float) -> Any:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise RuntimeError("live smoke deadline exhausted")
-    response = client.get(path, timeout=min(10.0, remaining))
-    result = _validate_response(response, path)
-    if time.monotonic() > deadline:
-        raise RuntimeError("live smoke response arrived after deadline")
-    return result
+    with client.stream("GET", path, timeout=min(10.0, remaining)) as response:
+        _validate_response(response, path)
+        content_length = response.headers.get("content-length")
+        if content_length is not None:
+            try:
+                declared_size = int(content_length)
+            except ValueError as exc:
+                raise RuntimeError("live smoke Content-Length is invalid") from exc
+            if declared_size < 0 or declared_size > MAX_RESPONSE_BYTES:
+                raise RuntimeError("live smoke response exceeds size limit")
+        payload = bytearray()
+        for chunk in response.iter_bytes():
+            if time.monotonic() > deadline:
+                raise RuntimeError("live smoke response arrived after deadline")
+            if len(payload) + len(chunk) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("live smoke response exceeds size limit")
+            payload.extend(chunk)
+    try:
+        return json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("live smoke response contains invalid JSON") from exc
 
 
-def _validate_response(response: httpx.Response, path: str) -> Any:
+def _validate_response(response: httpx.Response, path: str) -> None:
     parsed = urlsplit(str(response.url))
     origin = (parsed.scheme, parsed.hostname, parsed.port or 443)
     if origin != EXPECTED_ORIGIN or parsed.path != path or parsed.query or parsed.fragment:
@@ -43,9 +59,6 @@ def _validate_response(response: httpx.Response, path: str) -> Any:
         raise RuntimeError(f"live smoke HTTP status {response.status_code}")
     if "application/json" not in response.headers.get("content-type", "").lower():
         raise RuntimeError("live smoke response is not JSON")
-    if len(response.content) > MAX_RESPONSE_BYTES:
-        raise RuntimeError("live smoke response exceeds size limit")
-    return response.json()
 
 
 def _live_payloads() -> tuple[Any, Any, Any]:

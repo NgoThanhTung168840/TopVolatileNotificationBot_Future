@@ -11,15 +11,19 @@
 | Canary | true | false | true | token/main chat; admin optional | Requires explicit approval |
 
 Operational logs are opt-in and restricted to `logs/<name>.log`, 10 MB × 3 backups and three-day retention by default.
+The container base is pinned to the verified Docker Official Image manifest digest for `python:3.12.16-slim`; dependency updates must refresh both runtime lock hashes and this digest deliberately.
 
 ## Reproducible acceptance
 
 ```powershell
 python scripts/release_smoke.py
 python scripts/release_smoke.py --live
-cyclonedx-py environment --output-format JSON --output-file dist/sbom.cdx.json
-pip-audit --require-hashes -r requirements-dev.lock
-pip-licenses --format=json --output-file=dist/licenses.json
+python -m venv .release-venv
+.release-venv/Scripts/pip install --require-hashes -r requirements-runtime.lock
+.release-venv/Scripts/pip install --no-deps dist/top_futures_notification_bot-0.1.0-py3-none-any.whl
+cyclonedx-py environment .release-venv/Scripts/python --output-format JSON --output-file dist/sbom.cdx.json
+pip-audit --require-hashes -r requirements-runtime.lock
+pip-licenses --python .release-venv/Scripts/python --format=json --output-file=dist/licenses.json
 python scripts/check_licenses.py dist/licenses.json
 python scripts/security_scan.py
 python -m pip check
