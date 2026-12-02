@@ -5,7 +5,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 from top_futures_notification_bot.book import BookSnapshot
-from top_futures_notification_bot.candle_metrics import calculate_candle_metrics
+from top_futures_notification_bot.candle_metrics import calculate_candle_metrics, liquidity_gate
 from top_futures_notification_bot.domain import ReasonCode, Result
 from top_futures_notification_bot.open_interest import OpenInterestChange
 from top_futures_notification_bot.premium import PremiumGateResult, PremiumSnapshot
@@ -122,6 +122,14 @@ class ScoringTests(unittest.TestCase):
                 rvol=Decimal(str(raw["activity"])),
                 activity_ratio=Decimal(str(raw["activity"])),
                 volume_5m=Decimal(str(raw["volume"])),
+                trade_count_5m=int(raw["trades"]),
+            )
+            self.assertIsNone(
+                liquidity_gate(
+                    metric,
+                    minimum_volume_5m=Decimal("100000"),
+                    minimum_trade_count_5m=200,
+                )
             )
             universe[symbol] = UniverseCandidate(
                 symbol,
