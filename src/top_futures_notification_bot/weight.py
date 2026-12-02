@@ -43,6 +43,8 @@ class RequestWeightGovernor:
         self._used = 0
         self._epoch_seconds = epoch_seconds
         self._next_minute_boundary = (int(epoch_seconds()) // 60 + 1) * 60
+        self._server_epoch_base: float | None = None
+        self._server_monotonic_base: float | None = None
         self._suspended_until = 0.0
         self._monotonic = monotonic
         self._lock = asyncio.Lock()
@@ -89,8 +91,22 @@ class RequestWeightGovernor:
             self._reset_if_needed_unlocked()
             return self._snapshot_unlocked()
 
+    async def synchronize_server_time(self, server_time_ms: int) -> None:
+        """Anchor minute resets to Binance server time while advancing monotonically."""
+
+        if not isinstance(server_time_ms, int) or server_time_ms <= 0:
+            raise ValueError("server_time_ms must be a positive integer")
+        async with self._lock:
+            server_epoch = server_time_ms / 1000
+            self._server_epoch_base = server_epoch
+            self._server_monotonic_base = self._monotonic()
+            self._next_minute_boundary = (int(server_epoch) // 60 + 1) * 60
+
     def _reset_if_needed_unlocked(self) -> None:
-        now = self._epoch_seconds()
+        if self._server_epoch_base is not None and self._server_monotonic_base is not None:
+            now = self._server_epoch_base + (self._monotonic() - self._server_monotonic_base)
+        else:
+            now = self._epoch_seconds()
         if now >= self._next_minute_boundary:
             self._next_minute_boundary = (int(now) // 60 + 1) * 60
             self._used = 0

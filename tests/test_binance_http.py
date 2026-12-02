@@ -74,6 +74,24 @@ class ControlledTransport:
         return None
 
 
+class GateResponseTransport:
+    def __init__(self, response: HttpResponse, gate: asyncio.Event) -> None:
+        self.response = response
+        self.gate = gate
+        self.started = asyncio.Event()
+
+    async def get(
+        self, path: str, *, params: Mapping[str, str | int] | None = None
+    ) -> HttpResponse:
+        del path, params
+        self.started.set()
+        await self.gate.wait()
+        return self.response
+
+    async def aclose(self) -> None:
+        return None
+
+
 class HttpClientTests(unittest.IsolatedAsyncioTestCase):
     def make_client(
         self,
@@ -245,7 +263,7 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
         deadline = BatchDeadline.after(0.5, monotonic=clock)
         with self.assertRaises(BatchDeadlineExceeded):
             await client.get_json("/fapi/v1/time", documented_weight=1, deadline=deadline)
-        self.assertEqual(transport.calls, 1)
+        self.assertEqual(transport.calls, 0)
         expired = BatchDeadline.after(1, monotonic=clock)
         clock.now = 2  # type: ignore[attr-defined]
         with self.assertRaises(BatchDeadlineExceeded):
@@ -261,6 +279,7 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
             ),
             max_retries=0,
             circuit=IpBanCircuit(monotonic=time.monotonic),
+            request_timeout_seconds=0.005,
         )
         with self.assertRaises(BatchDeadlineExceeded):
             await client.get_json(
@@ -297,6 +316,39 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
         slow_transport.release.set()
         with self.assertRaises(IpBanned):
             await pending
+        self.assertTrue(slow_transport.cancelled)
+
+    async def test_concurrent_418_uses_longest_cooldown(self) -> None:
+        clock = MutableClock()
+        circuit = IpBanCircuit(monotonic=clock)
+        governor = RequestWeightGovernor(
+            limit=100, headroom=Decimal("0.2"), monotonic=clock, epoch_seconds=clock
+        )
+        gate = asyncio.Event()
+        short_transport = GateResponseTransport(HttpResponse(418, {"Retry-After": "60"}), gate)
+        long_transport = GateResponseTransport(HttpResponse(418, {"Retry-After": "7200"}), gate)
+        short = BinanceHttpClient(
+            transport=short_transport, governor=governor, max_retries=0, circuit=circuit
+        )
+        long = BinanceHttpClient(
+            transport=long_transport, governor=governor, max_retries=0, circuit=circuit
+        )
+        short_task = asyncio.create_task(short.get_json("/fapi/v1/time", documented_weight=1))
+        long_task = asyncio.create_task(long.get_json("/fapi/v1/time", documented_weight=1))
+        await short_transport.started.wait()
+        await long_transport.started.wait()
+        gate.set()
+        results = await asyncio.gather(short_task, long_task, return_exceptions=True)
+        self.assertTrue(all(isinstance(result, IpBanned) for result in results))
+        blocked = BinanceHttpClient(
+            transport=FakeTransport([HttpResponse(200, {}, {})]),
+            governor=governor,
+            max_retries=0,
+            circuit=circuit,
+        )
+        with self.assertRaises(IpBanned) as context:
+            await blocked.get_json("/fapi/v1/time", documented_weight=1)
+        self.assertEqual(context.exception.retry_after, 7200.0)
 
     def test_httpx_transport_rejects_invalid_limits(self) -> None:
         for timeout, concurrency in ((0, 1), (1, 0)):

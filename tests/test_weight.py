@@ -77,3 +77,24 @@ class WeightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await governor.observe_used_weight("27")).used, 27)
         clock.now = 180.0
         self.assertEqual((await governor.snapshot()).used, 0)
+
+    async def test_server_time_sync_ignores_skewed_local_epoch(self) -> None:
+        monotonic = MutableClock()
+        local_epoch = MutableClock()
+        local_epoch.now = 10_000.0
+        governor = RequestWeightGovernor(
+            limit=100,
+            headroom=Decimal("0.2"),
+            monotonic=monotonic,
+            epoch_seconds=local_epoch,
+        )
+        await governor.synchronize_server_time(125_000)  # server is at minute 2:05
+        await governor.reserve(70)
+        local_epoch.now = 99_999.0  # local wall-clock skew must not reset the server window
+        monotonic.now = 54.999
+        with self.assertRaises(WeightBudgetExceeded):
+            await governor.reserve(11)
+        monotonic.now = 55.0  # server-derived 3:00 boundary
+        self.assertEqual((await governor.reserve(11)).used, 11)
+        with self.assertRaises(ValueError):
+            await governor.synchronize_server_time(0)

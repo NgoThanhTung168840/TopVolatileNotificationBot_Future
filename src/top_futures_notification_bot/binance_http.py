@@ -80,14 +80,28 @@ class IpBanCircuit:
         self._monotonic = monotonic
         self._banned_until = 0.0
         self._generation = 0
+        self._inflight: set[asyncio.Task[Any]] = set()
         self._lock = threading.Lock()
         self.cancel_requested = threading.Event()
 
     def trip(self, cooldown_seconds: float) -> None:
+        current = asyncio.current_task()
         with self._lock:
             self._banned_until = max(self._banned_until, self._monotonic() + cooldown_seconds)
             self._generation += 1
             self.cancel_requested.set()
+            to_cancel = tuple(task for task in self._inflight if task is not current)
+        loop = asyncio.get_running_loop()
+        for task in to_cancel:
+            loop.call_soon(task.cancel)
+
+    def register(self, task: asyncio.Task[Any]) -> None:
+        with self._lock:
+            self._inflight.add(task)
+
+    def unregister(self, task: asyncio.Task[Any]) -> None:
+        with self._lock:
+            self._inflight.discard(task)
 
     def ensure_closed(self) -> int:
         with self._lock:
@@ -186,6 +200,7 @@ class BinanceHttpClient:
         circuit: IpBanCircuit | None = None,
         retry_after_fallback_seconds: float = 1.0,
         ip_ban_fallback_seconds: float = 60.0,
+        request_timeout_seconds: float = 5.0,
     ) -> None:
         if max_retries < 0:
             raise ValueError("max_retries must not be negative")
@@ -193,6 +208,8 @@ class BinanceHttpClient:
             raise ValueError("429 fallback must be in (0, 60]")
         if not 0 < ip_ban_fallback_seconds <= 3600:
             raise ValueError("418 fallback must be in (0, 3600]")
+        if request_timeout_seconds <= 0:
+            raise ValueError("request timeout must be positive")
         self._transport = transport
         self._governor = governor
         self._max_retries = max_retries
@@ -201,6 +218,7 @@ class BinanceHttpClient:
         self._circuit = circuit or _GLOBAL_IP_BAN_CIRCUIT
         self._retry_after_fallback = retry_after_fallback_seconds
         self._ip_ban_fallback = ip_ban_fallback_seconds
+        self._request_timeout = request_timeout_seconds
 
     async def get_json(
         self,
@@ -225,7 +243,13 @@ class BinanceHttpClient:
                 await self._sleep(delay)
             generation = self._circuit.ensure_closed()
             self._check_deadline(deadline)
+            if deadline is not None and deadline.remaining() < self._request_timeout:
+                raise BatchDeadlineExceeded("remaining batch time is shorter than request timeout")
             await self._governor.reserve(documented_weight)
+            task = asyncio.current_task()
+            if task is None:  # pragma: no cover - coroutine execution always has a task.
+                raise RuntimeError("HTTP request must run in an asyncio task")
+            self._circuit.register(task)
             try:
                 if deadline is None:
                     response = await self._transport.get(path, params=params)
@@ -237,28 +261,33 @@ class BinanceHttpClient:
                         raise BatchDeadlineExceeded(
                             "transport exceeded whole-batch deadline"
                         ) from exc
+            except asyncio.CancelledError:
+                self._circuit.ensure_generation(generation)
+                raise
             except TransportFailure as exc:
                 last_transport_error = exc
                 if attempt == self._max_retries:
                     raise
                 await self._sleep_checked(deadline, self._backoff(attempt))
                 continue
+            finally:
+                self._circuit.unregister(task)
 
             self._check_deadline(deadline)
-            self._circuit.ensure_generation(generation)
             await self._governor.observe_used_weight(
                 _header(response.headers, "X-MBX-USED-WEIGHT-1M")
             )
             status = response.status_code
+            if status == 418:
+                retry_after = _retry_after(response.headers) or self._ip_ban_fallback
+                self._circuit.trip(retry_after)
+                raise IpBanned(retry_after)
+            self._circuit.ensure_generation(generation)
             if 200 <= status < 300:
                 try:
                     return response.json()
                 except (TypeError, ValueError) as exc:
                     raise ContractError("Binance returned malformed JSON") from exc
-            if status == 418:
-                retry_after = _retry_after(response.headers) or self._ip_ban_fallback
-                self._circuit.trip(retry_after)
-                raise IpBanned(retry_after)
             if status == 429:
                 retry_after = _retry_after(response.headers) or self._retry_after_fallback
                 await self._governor.suspend(retry_after)
