@@ -9,6 +9,7 @@ from typing import Any, Protocol
 
 from .binance_http import BatchDeadline, BatchDeadlineExceeded
 from .endpoints import is_allowed_telegram_url
+from .logging_utils import redact_text
 from .state import ReportState, StateProjection
 
 
@@ -139,14 +140,18 @@ async def deliver_and_commit(
 
 
 class AdminAlertCooldown:
-    def __init__(self, seconds: float, *, monotonic: Any = time.monotonic) -> None:
+    def __init__(
+        self, seconds: float, *, secrets: tuple[str, ...] = (), monotonic: Any = time.monotonic
+    ) -> None:
         if seconds <= 0:
             raise ValueError("cooldown must be positive")
-        self._seconds, self._monotonic, self._next = seconds, monotonic, 0.0
+        self._seconds, self._secrets, self._monotonic = seconds, secrets, monotonic
+        self._next_by_fingerprint: dict[str, float] = {}
 
-    def allow(self) -> bool:
+    def allow(self, fingerprint: str) -> bool:
+        sanitized = redact_text(fingerprint, self._secrets)
         now = self._monotonic()
-        if now < self._next:
+        if now < self._next_by_fingerprint.get(sanitized, 0.0):
             return False
-        self._next = now + self._seconds
+        self._next_by_fingerprint[sanitized] = now + self._seconds
         return True

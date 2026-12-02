@@ -13,7 +13,7 @@ from top_futures_notification_bot.renderer import (
     utf16_units,
 )
 from top_futures_notification_bot.scoring import score_enriched_candidates
-from top_futures_notification_bot.selection import MarketBreadth, MarketContext
+from top_futures_notification_bot.selection import CandleContext, MarketBreadth, MarketContext
 from top_futures_notification_bot.state import ReportState
 
 from .helpers import load_json
@@ -23,7 +23,11 @@ NOW = datetime.fromtimestamp(1_796_259_900, tz=UTC)
 
 
 def context() -> MarketContext:
-    return MarketContext(MarketBreadth(10, 5, 1, Decimal("1.2"), 3), None, None)
+    return MarketContext(
+        MarketBreadth(10, 5, 1, Decimal("1.2"), 3),
+        CandleContext(Decimal("-0.42"), Decimal("1.25"), Decimal("2.70")),
+        None,
+    )
 
 
 class RendererTests(unittest.TestCase):
@@ -37,8 +41,12 @@ class RendererTests(unittest.TestCase):
     def test_d6_tg_01_zero_to_three_complete_fields_and_g05(self) -> None:
         heartbeat = render_heartbeat(as_of=NOW, universe_count=500, eligible_count=0)
         self.assertIn(load_json("golden/g05_heartbeat.json")["required"], heartbeat[0])
+        with self.assertRaises(ValueError):
+            render_report(self.report(0))
         for count in range(1, 4):
             text = "".join(render_report(self.report(count)))
+            self.assertIn("BTC Return 5m: -0.42% | Swing 5m: 1.25% | RVOL: 2.70x", text)
+            self.assertIn("ETH Return 5m: N/A | Swing 5m: N/A | RVOL: N/A", text)
             for required in (
                 "Swing 1m/5m/15m",
                 "Position 5m",
@@ -61,6 +69,24 @@ class RendererTests(unittest.TestCase):
         self.assertIn("bad &amp; unsafe", alert)
         self.assertNotIn("Batch thành công", alert)
         self.assertEqual(utf16_units("🧪"), 2)
+
+    def test_admin_alert_redacts_and_splits_long_unicode_without_cut_entity(self) -> None:
+        token = "123456:" + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcd"
+        chat_id = "987654321"
+        detail = (
+            f"https://api.telegram.org/bot{token}/sendMessage chat={chat_id} & "
+            + "🧪<unsafe>" * 700
+        )
+        parts = render_admin_alert(
+            code=f"ERR-{token}", detail=detail, partial_parts=1, secrets=(token, chat_id)
+        )
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(utf16_units(part) <= 4096 for part in parts))
+        joined = "".join(parts)
+        self.assertNotIn(token, joined)
+        self.assertNotIn(chat_id, joined)
+        self.assertNotIn("<unsafe>", joined)
+        self.assertIn("&lt;unsafe&gt;", joined)
 
     def test_d6_tg_03_utf16_split_atomic_blocks(self) -> None:
         blocks = ("<b>header</b>", "<b>" + "🧪" * 35 + "</b>", "<i>" + "x" * 70 + "</i>")

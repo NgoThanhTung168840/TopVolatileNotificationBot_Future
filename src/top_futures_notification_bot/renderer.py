@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
+from .logging_utils import redact_text
 from .scoring import ScoredCandidate
-from .selection import MarketContext
+from .selection import CandleContext, MarketContext
 from .state import ProjectedRank
 
 TELEGRAM_LIMIT = 4096
@@ -44,18 +45,26 @@ def _compact(value: Decimal) -> str:
 
 
 def _header(report: Report) -> str:
-    if len(report.candidates) != len(report.states) or len(report.candidates) > 3:
-        raise ValueError("report requires matching zero to three candidates and states")
+    if not 1 <= len(report.candidates) <= 3 or len(report.candidates) != len(report.states):
+        raise ValueError("normal report requires matching one to three candidates and states")
     breadth = report.context.breadth
     median = "N/A" if breadth.median_swing_5m is None else f"{_d(breadth.median_swing_5m)}%"
-    btc = "N/A" if report.context.btc is None else f"{_d(report.context.btc.return_5m, sign=True)}%"
-    eth = "N/A" if report.context.eth is None else f"{_d(report.context.eth.return_5m, sign=True)}%"
+
+    def market_line(label: str, context: CandleContext | None) -> str:
+        return (
+            f"{label} Return 5m: "
+            f"{'N/A' if context is None else _d(context.return_5m, sign=True) + '%'} | "
+            f"Swing 5m: {'N/A' if context is None else _d(context.swing_5m) + '%'} | "
+            f"RVOL: {'N/A' if context is None else _d(context.rvol) + 'x'}"
+        )
+
     as_of_text = html.escape(report.as_of.strftime("%Y-%m-%d %H:%M %Z"))
     return (
         f"<b>USDⓈ-M Futures Opportunities</b> | as_of {as_of_text}\n"
         "Quan sát dữ liệu, không phải khuyến nghị giao dịch.\n"
         f"Batch: SUCCESS | Universe: {report.universe_count} | Eligible: {report.eligible_count}\n"
-        f"BTC 5m: {btc} | ETH 5m: {eth}\n"
+        f"{market_line('BTC', report.context.btc)}\n"
+        f"{market_line('ETH', report.context.eth)}\n"
         f"Tăng/Giảm/Đi ngang: {breadth.up}/{breadth.down}/{breadth.flat} | "
         f"Median Swing: {median} | RVOL &gt; 2x: {breadth.rvol_above_two}"
     )
@@ -133,8 +142,29 @@ def render_heartbeat(
     )
 
 
-def render_admin_alert(*, code: str, detail: str, partial_parts: int = 0) -> tuple[str, ...]:
-    return (
-        f"<b>Technical alert</b> | {html.escape(code)}\n{html.escape(detail)}\n"
-        f"Partial delivery: {partial_parts} part(s)",
-    )
+def _escaped_text_blocks(value: str, *, capacity: int) -> tuple[str, ...]:
+    blocks: list[str] = []
+    current = ""
+    for character in value:
+        escaped = html.escape(character)
+        if current and utf16_units(current + escaped) > capacity:
+            blocks.append(current)
+            current = escaped
+        else:
+            current += escaped
+    if current:
+        blocks.append(current)
+    return tuple(blocks) or ("(no detail)",)
+
+
+def render_admin_alert(
+    *, code: str, detail: str, partial_parts: int = 0, secrets: tuple[str, ...] = ()
+) -> tuple[str, ...]:
+    safe_code = redact_text(code, secrets)
+    safe_detail = redact_text(detail, secrets)
+    header = "<b>Technical alert</b>"
+    footer = f"Partial delivery: {partial_parts} part(s)"
+    capacity = TELEGRAM_LIMIT - utf16_units("<b>Part 999/999</b>\n")
+    code_blocks = _escaped_text_blocks(f"Code: {safe_code}", capacity=capacity)
+    detail_blocks = _escaped_text_blocks(f"Detail: {safe_detail}", capacity=capacity)
+    return split_html_blocks((header, *code_blocks, *detail_blocks, footer))

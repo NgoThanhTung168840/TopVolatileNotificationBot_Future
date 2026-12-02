@@ -12,7 +12,7 @@ from top_futures_notification_bot.telegram import (
     deliver_and_commit,
 )
 
-TOKEN = "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcd"
+TOKEN = "123456:" + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcd"
 
 
 class Clock:
@@ -120,8 +120,11 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
 
     def test_admin_alert_cooldown(self) -> None:
         clock = Clock()
-        cooldown = AdminAlertCooldown(10, monotonic=clock)
-        self.assertTrue(cooldown.allow())
-        self.assertFalse(cooldown.allow())
+        cooldown = AdminAlertCooldown(10, secrets=(TOKEN,), monotonic=clock)
+        self.assertTrue(cooldown.allow(f"timeout {TOKEN}"))
+        self.assertFalse(cooldown.allow(f"timeout {TOKEN}"))
+        self.assertTrue(cooldown.allow("different failure"))
+        clock.value = 9.999
+        self.assertFalse(cooldown.allow(f"timeout {TOKEN}"))
         clock.value = 10
-        self.assertTrue(cooldown.allow())
+        self.assertTrue(cooldown.allow("timeout <redacted>"))
