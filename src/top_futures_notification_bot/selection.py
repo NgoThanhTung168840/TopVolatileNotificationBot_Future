@@ -24,11 +24,21 @@ class PreliminaryCandidate:
     symbol: str
     metrics: CandleMetrics
     book: BookSnapshot
+    swing_1m_percentile: Decimal
     swing_5m_percentile: Decimal
+    swing_15m_percentile: Decimal
     rvol_percentile: Decimal
     activity_percentile: Decimal
     preliminary_score: Decimal
     swing_rank: int
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("swing_1m_percentile", self.swing_1m_percentile),
+            ("swing_15m_percentile", self.swing_15m_percentile),
+        ):
+            if not value.is_finite() or not Decimal("0") <= value <= Decimal("100"):
+                raise ValueError(f"{name} must be finite and in [0, 100]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +72,12 @@ def score_universe(
     swing_pct = average_rank_percentiles(
         {symbol: candidate.metrics.swing_5m for symbol, candidate in candidates.items()}
     )
+    swing_1m_pct = average_rank_percentiles(
+        {symbol: candidate.metrics.swing_1m for symbol, candidate in candidates.items()}
+    )
+    swing_15m_pct = average_rank_percentiles(
+        {symbol: candidate.metrics.swing_15m for symbol, candidate in candidates.items()}
+    )
     rvol_pct = average_rank_percentiles(
         {symbol: candidate.metrics.rvol for symbol, candidate in candidates.items()}
     )
@@ -91,6 +107,8 @@ def score_universe(
                 + Decimal("0.20") * activity_pct[symbol]
             ),
             swing_rank=swing_ranks[symbol],
+            swing_1m_percentile=swing_1m_pct[symbol],
+            swing_15m_percentile=swing_15m_pct[symbol],
         )
         for symbol, candidate in candidates.items()
     }
