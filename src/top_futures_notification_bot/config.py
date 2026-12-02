@@ -100,6 +100,13 @@ class Settings:
         def boolean(name: str, default: bool) -> bool:
             return _parse_bool(name, env.get(name, str(default)))
 
+        def secret(name: str) -> str | None:
+            value = env.get(name)
+            if value is None:
+                return None
+            normalized = value.strip()
+            return normalized or None
+
         settings = cls(
             binance_fapi_base_url=text("BINANCE_FAPI_BASE_URL", defaults.binance_fapi_base_url),
             exchange_info_ttl_seconds=integer(
@@ -134,9 +141,9 @@ class Settings:
             ),
             dry_run=boolean("DRY_RUN", defaults.dry_run),
             telegram_enabled=boolean("TELEGRAM_ENABLED", defaults.telegram_enabled),
-            telegram_bot_token=env.get("TELEGRAM_BOT_TOKEN"),
-            telegram_chat_id=env.get("TELEGRAM_CHAT_ID"),
-            telegram_admin_chat_id=env.get("TELEGRAM_ADMIN_CHAT_ID"),
+            telegram_bot_token=secret("TELEGRAM_BOT_TOKEN"),
+            telegram_chat_id=secret("TELEGRAM_CHAT_ID"),
+            telegram_admin_chat_id=secret("TELEGRAM_ADMIN_CHAT_ID"),
             admin_alert_cooldown_seconds=integer(
                 "ADMIN_ALERT_COOLDOWN_SECONDS", defaults.admin_alert_cooldown_seconds
             ),

@@ -24,7 +24,16 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(
             parse_timestamp_ms(1_700_000_000_000, field_name="time"), 1_700_000_000_000
         )
-        for invalid in (None, True, 0, -1, "1700000000000", 1.2):
+        for invalid in (
+            None,
+            True,
+            0,
+            -1,
+            946_684_799_999,
+            4_102_444_800_000,
+            "1700000000000",
+            1.2,
+        ):
             with self.subTest(invalid=invalid), self.assertRaises(DomainValidationError):
                 parse_timestamp_ms(invalid, field_name="time")
 

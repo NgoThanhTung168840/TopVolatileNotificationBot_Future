@@ -26,8 +26,17 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.request_timeout_seconds, Decimal("5"))
         self.assertEqual(settings.batch_timeout_seconds, Decimal("50"))
         self.assertEqual(settings.max_retries, 2)
+        self.assertEqual(settings.request_weight_headroom, Decimal("0.25"))
+        self.assertEqual(settings.exchange_info_ttl_seconds, 21_600)
+        self.assertEqual(settings.admin_alert_cooldown_seconds, 900)
+        self.assertEqual(settings.log_max_file_mb, 10)
+        self.assertEqual(settings.log_backup_count, 3)
+        self.assertEqual(settings.log_retention_days, 3)
+        self.assertEqual(settings.display_timezone, "Asia/Bangkok")
+        self.assertEqual(settings.binance_fapi_base_url, "https://fapi.binance.com")
         self.assertTrue(settings.dry_run)
         self.assertFalse(settings.telegram_enabled)
+        self.assertFalse(settings.file_log_enabled)
 
     def test_d1_cfg_02_invalid_ranges_fail_fast(self) -> None:
         invalid_envs = (
@@ -38,6 +47,11 @@ class SettingsTests(unittest.TestCase):
             {"BATCH_TIMEOUT_SECONDS": "5", "REQUEST_TIMEOUT_SECONDS": "5"},
             {"MIN_CANDLE_COVERAGE": "1.1"},
             {"REQUEST_WEIGHT_HEADROOM": "1"},
+            {"MIN_24H_QUOTE_VOLUME": "NaN"},
+            {"MIN_5M_QUOTE_VOLUME": "Infinity"},
+            {"TOP_N": "not-an-int"},
+            {"TELEGRAM_ENABLED": "perhaps"},
+            {"BINANCE_FAPI_BASE_URL": "https://fapi.binance.com.evil.example"},
         )
         for env in invalid_envs:
             with self.subTest(env=env), self.assertRaises(ConfigurationError):
@@ -46,6 +60,14 @@ class SettingsTests(unittest.TestCase):
     def test_d1_cfg_03_telegram_secrets_required_when_live(self) -> None:
         with self.assertRaises(ConfigurationError):
             Settings.from_env({"TELEGRAM_ENABLED": "true"})
+        with self.assertRaises(ConfigurationError):
+            Settings.from_env(
+                {
+                    "TELEGRAM_ENABLED": "true",
+                    "TELEGRAM_BOT_TOKEN": "   ",
+                    "TELEGRAM_CHAT_ID": "   ",
+                }
+            )
 
         settings = Settings.from_env(
             {

@@ -11,6 +11,10 @@ class DomainValidationError(ValueError):
     """Raised when external data cannot be normalized safely."""
 
 
+MIN_BINANCE_TIMESTAMP_MS = 946_684_800_000
+MAX_BINANCE_TIMESTAMP_MS = 4_102_444_800_000
+
+
 def parse_decimal(value: object, *, field_name: str) -> Decimal:
     """Parse a finite Decimal without silently accepting binary floats or booleans."""
 
@@ -30,8 +34,14 @@ def parse_decimal(value: object, *, field_name: str) -> Decimal:
 def parse_timestamp_ms(value: object, *, field_name: str) -> int:
     """Parse a positive integer UTC timestamp in milliseconds."""
 
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise DomainValidationError(f"{field_name} must be a positive integer timestamp")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not MIN_BINANCE_TIMESTAMP_MS <= value < MAX_BINANCE_TIMESTAMP_MS
+    ):
+        raise DomainValidationError(
+            f"{field_name} must be a plausible Binance timestamp in milliseconds"
+        )
     return value
 
 
