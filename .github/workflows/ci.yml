@@ -36,3 +36,13 @@ jobs:
         run: python -m build --no-isolation --sdist --wheel
       - name: Static endpoint and secret policy
         run: python scripts/security_scan.py
+      - name: Fixture release smoke and dependency integrity
+        run: |
+          python scripts/release_smoke.py
+          python -m pip check
+          python scripts/generate_sbom.py
+      - name: Upload release evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: dist/sbom.json

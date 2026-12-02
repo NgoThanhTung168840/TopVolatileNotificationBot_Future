@@ -2,7 +2,8 @@
 
 Bot quan sát độc lập cho **Binance USDⓈ-M Futures**, chỉ theo dõi hợp đồng `USDT PERPETUAL` có trạng thái `TRADING` và gửi tối đa 3 cơ hội nổi bật qua Telegram sau mỗi mốc 5 phút.
 
-> Trạng thái hiện tại: **Đợt 0 đã được duyệt toàn bộ ngày 2026-12-03; chưa có mã nguồn**. Dự án đã đủ điều kiện bắt đầu Đợt 1.
+> Trạng thái: implementation Đợt 1–8 đã đóng gói ở phiên bản `0.1.0`. Production vẫn
+> **NO-GO** cho đến khi hoàn tất live reconciliation, pilot 3–7 ngày, Telegram canary và duyệt rõ.
 
 ## Tài liệu
 
@@ -14,6 +15,17 @@ Bot quan sát độc lập cho **Binance USDⓈ-M Futures**, chỉ theo dõi h�
 - [Hợp đồng dữ liệu và kế hoạch fixture](docs/06-data-contracts-and-fixture-plan.md)
 - [Runbook vận hành và phát hành](docs/07-operations-and-release-runbook.md)
 - [Kế hoạch thực thi theo đợt](docs/08-implementation-wave-plan.md)
+- [Release acceptance và config matrix](docs/09-release-acceptance.md)
+
+## Chạy an toàn
+
+Mặc định entrypoint chỉ validate cấu hình và không gọi mạng. Để chạy scheduler, đặt
+`TOP_FUTURES_RUN_SERVICE=true` và giữ `DRY_RUN=true`. Chỉ bật Telegram sau canary được duyệt.
+Binance chỉ dùng public REST; không cấu hình API key.
+
+Fixture smoke: `python scripts/release_smoke.py`. Live public smoke:
+`python scripts/release_smoke.py --live`. Deployment mẫu nằm trong `Dockerfile` và
+`deploy/top-futures-notification-bot.service`.
 
 ## Ranh giới dự án
 
