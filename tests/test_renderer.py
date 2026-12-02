@@ -105,6 +105,13 @@ class RendererTests(unittest.TestCase):
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                 AlertRedactionContext(*arguments)
 
+        token = "123456:" + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcd"
+        context = AlertRedactionContext(token, "main-13579", "admin-24680")
+        rendered = repr(context)
+        for secret in (token, "main-13579", "admin-24680"):
+            self.assertNotIn(secret, rendered)
+        self.assertEqual(rendered, "AlertRedactionContext(<redacted>)")
+
     def test_d6_tg_03_utf16_split_atomic_blocks(self) -> None:
         blocks = ("<b>header</b>", "<b>" + "🧪" * 35 + "</b>", "<i>" + "x" * 70 + "</i>")
         parts = split_html_blocks(blocks, limit=110)

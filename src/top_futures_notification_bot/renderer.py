@@ -27,7 +27,7 @@ class Report:
     context: MarketContext
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class AlertRedactionContext:
     bot_token: str
     main_chat_id: str
@@ -46,6 +46,9 @@ class AlertRedactionContext:
             if self.admin_chat_id is None
             else (self.bot_token, self.main_chat_id, self.admin_chat_id)
         )
+
+    def __repr__(self) -> str:
+        return "AlertRedactionContext(<redacted>)"
 
 
 def utf16_units(value: str) -> int:
