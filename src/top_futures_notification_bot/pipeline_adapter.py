@@ -225,6 +225,7 @@ class ProductionPipelineSources:
             return parse_exchange_info(payload)
 
         exchange = await self._cache.get(load_exchange)
+        await self._governor.update_limit(exchange.request_weight_limit)
         ticker_payload = await self._client.get_json(
             "/fapi/v1/ticker/24hr", documented_weight=40, params=None, deadline=deadline
         )
@@ -233,7 +234,10 @@ class ProductionPipelineSources:
             universe=exchange.symbols,
             minimum_quote_volume=self._settings.min_24h_quote_volume,
         )
-        return CoreStage(window.as_of_ms, window.server_time_ms, exchange, tickers)
+        reference_time_ms = self._now_ms()
+        if reference_time_ms < window.server_time_ms:
+            raise ContractError("snapshot reference time precedes synchronized server time")
+        return CoreStage(window.as_of_ms, reference_time_ms, exchange, tickers)
 
     async def klines(
         self, symbols: tuple[str, ...], *, as_of_ms: int, deadline: BatchDeadline

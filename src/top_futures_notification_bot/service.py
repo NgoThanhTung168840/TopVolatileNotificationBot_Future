@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -22,16 +23,22 @@ from .weight import RequestWeightGovernor
 class Service:
     scheduler: Scheduler
     client: BinanceHttpClient
+    _closed: bool = False
+
+    async def _close_once(self) -> None:
+        if not self._closed:
+            self._closed = True
+            await self.client.aclose()
 
     async def run(self) -> None:
         try:
             await self.scheduler.serve()
         finally:
-            await self.client.aclose()
+            await self._close_once()
 
     async def shutdown(self, *, timeout_seconds: float) -> None:
         await self.scheduler.shutdown(timeout_seconds=timeout_seconds)
-        await self.client.aclose()
+        await self._close_once()
 
 
 def compose_service(
@@ -94,7 +101,7 @@ def compose_service(
             settings.min_5m_trade_count,
             settings.min_opportunity_score,
             top_n=settings.top_n,
-            minimum_kline_coverage=settings.min_candle_coverage,
+            minimum_kline_coverage=Decimal("0.90"),
         ),
     )
     orchestrator = BatchOrchestrator(
@@ -103,7 +110,7 @@ def compose_service(
         admin=admin,
         state=ReportState(),
         display_timezone=settings.display_timezone,
-        minimum_kline_coverage=float(settings.min_candle_coverage),
+        minimum_kline_coverage=0.90,
         dry_run=settings.dry_run or not settings.telegram_enabled,
         logger=logger,
     )

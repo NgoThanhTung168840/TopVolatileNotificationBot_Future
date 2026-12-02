@@ -37,6 +37,7 @@ class RequestWeightGovernor:
         if not Decimal("0") < headroom < Decimal("1"):
             raise ValueError("headroom must be in (0, 1)")
         self._limit = limit
+        self._headroom = headroom
         self._usable = int(
             (Decimal(limit) * (Decimal("1") - headroom)).to_integral_value(rounding=ROUND_FLOOR)
         )
@@ -48,6 +49,20 @@ class RequestWeightGovernor:
         self._suspended_until = 0.0
         self._monotonic = monotonic
         self._lock = asyncio.Lock()
+
+    async def update_limit(self, limit: int) -> WeightSnapshot:
+        """Atomically reconcile the exchange limit while preserving observed usage."""
+        if limit <= 0:
+            raise ValueError("request-weight limit must be positive")
+        async with self._lock:
+            self._reset_if_needed_unlocked()
+            self._limit = limit
+            self._usable = int(
+                (Decimal(limit) * (Decimal("1") - self._headroom)).to_integral_value(
+                    rounding=ROUND_FLOOR
+                )
+            )
+            return self._snapshot_unlocked()
 
     async def reserve(self, weight: int) -> WeightSnapshot:
         if weight < 0:
