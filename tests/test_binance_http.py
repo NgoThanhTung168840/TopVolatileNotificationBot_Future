@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import time
 import unittest
 from collections.abc import Mapping
 from decimal import Decimal
@@ -50,6 +52,28 @@ class FakeTransport:
         self.closed = True
 
 
+class ControlledTransport:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.cancelled = False
+
+    async def get(
+        self, path: str, *, params: Mapping[str, str | int] | None = None
+    ) -> HttpResponse:
+        del path, params
+        self.started.set()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return HttpResponse(200, {}, {"stale": True})
+
+    async def aclose(self) -> None:
+        return None
+
+
 class HttpClientTests(unittest.IsolatedAsyncioTestCase):
     def make_client(
         self,
@@ -58,7 +82,12 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
         retries: int = 2,
     ) -> tuple[BinanceHttpClient, FakeTransport, list[float]]:
         clock = MutableClock()
-        governor = RequestWeightGovernor(limit=2400, headroom=Decimal("0.25"), monotonic=clock)
+        governor = RequestWeightGovernor(
+            limit=2400,
+            headroom=Decimal("0.25"),
+            monotonic=clock,
+            epoch_seconds=clock,
+        )
         transport = FakeTransport(outcomes)
         sleeps: list[float] = []
 
@@ -139,7 +168,7 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
             [HttpResponse(429, {"Retry-After": "999"}), HttpResponse(200, {}, {})]
         )
         await capped.get_json("/fapi/v1/time", documented_weight=1)
-        self.assertEqual(capped_sleeps, [60.0])
+        self.assertEqual(capped_sleeps, [999.0])
 
     async def test_d2_http_04_418_never_retries(self) -> None:
         client, transport, sleeps = self.make_client(
@@ -221,6 +250,53 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
         clock.now = 2  # type: ignore[attr-defined]
         with self.assertRaises(BatchDeadlineExceeded):
             await client.get_json("/fapi/v1/time", documented_weight=1, deadline=expired)
+
+    async def test_slow_transport_is_cancelled_at_whole_batch_deadline(self) -> None:
+        transport = ControlledTransport()
+        clock = MutableClock()
+        client = BinanceHttpClient(
+            transport=transport,
+            governor=RequestWeightGovernor(
+                limit=10, headroom=Decimal("0.2"), monotonic=clock, epoch_seconds=clock
+            ),
+            max_retries=0,
+            circuit=IpBanCircuit(monotonic=time.monotonic),
+        )
+        with self.assertRaises(BatchDeadlineExceeded):
+            await client.get_json(
+                "/fapi/v1/time",
+                documented_weight=1,
+                deadline=BatchDeadline.after(0.01),
+            )
+        self.assertTrue(transport.cancelled)
+
+    async def test_concurrent_418_invalidates_inflight_success(self) -> None:
+        clock = MutableClock()
+        circuit = IpBanCircuit(monotonic=clock)
+        governor = RequestWeightGovernor(
+            limit=100, headroom=Decimal("0.2"), monotonic=clock, epoch_seconds=clock
+        )
+        slow_transport = ControlledTransport()
+        slow = BinanceHttpClient(
+            transport=slow_transport,
+            governor=governor,
+            max_retries=0,
+            circuit=circuit,
+        )
+        banning = BinanceHttpClient(
+            transport=FakeTransport([HttpResponse(418, {"Retry-After": "7200"})]),
+            governor=governor,
+            max_retries=0,
+            circuit=circuit,
+        )
+        pending = asyncio.create_task(slow.get_json("/fapi/v1/time", documented_weight=1))
+        await slow_transport.started.wait()
+        with self.assertRaises(IpBanned) as ban:
+            await banning.get_json("/fapi/v1/time", documented_weight=1)
+        self.assertEqual(ban.exception.retry_after, 7200.0)
+        slow_transport.release.set()
+        with self.assertRaises(IpBanned):
+            await pending
 
     def test_httpx_transport_rejects_invalid_limits(self) -> None:
         for timeout, concurrency in ((0, 1), (1, 0)):

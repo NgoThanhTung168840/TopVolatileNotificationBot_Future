@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
@@ -29,6 +30,7 @@ class RequestWeightGovernor:
         limit: int,
         headroom: Decimal,
         monotonic: Callable[[], float],
+        epoch_seconds: Callable[[], float] = time.time,
     ) -> None:
         if limit <= 0:
             raise ValueError("request-weight limit must be positive")
@@ -39,7 +41,8 @@ class RequestWeightGovernor:
             (Decimal(limit) * (Decimal("1") - headroom)).to_integral_value(rounding=ROUND_FLOOR)
         )
         self._used = 0
-        self._interval_started_at = monotonic()
+        self._epoch_seconds = epoch_seconds
+        self._next_minute_boundary = (int(epoch_seconds()) // 60 + 1) * 60
         self._suspended_until = 0.0
         self._monotonic = monotonic
         self._lock = asyncio.Lock()
@@ -87,11 +90,9 @@ class RequestWeightGovernor:
             return self._snapshot_unlocked()
 
     def _reset_if_needed_unlocked(self) -> None:
-        now = self._monotonic()
-        elapsed = now - self._interval_started_at
-        if elapsed >= 60:
-            intervals = int(elapsed // 60)
-            self._interval_started_at += intervals * 60
+        now = self._epoch_seconds()
+        if now >= self._next_minute_boundary:
+            self._next_minute_boundary = (int(now) // 60 + 1) * 60
             self._used = 0
 
     def _snapshot_unlocked(self) -> WeightSnapshot:

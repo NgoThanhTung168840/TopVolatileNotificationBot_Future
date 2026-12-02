@@ -79,20 +79,29 @@ class IpBanCircuit:
     def __init__(self, *, monotonic: Callable[[], float] = time.monotonic) -> None:
         self._monotonic = monotonic
         self._banned_until = 0.0
+        self._generation = 0
         self._lock = threading.Lock()
         self.cancel_requested = threading.Event()
 
     def trip(self, cooldown_seconds: float) -> None:
         with self._lock:
             self._banned_until = max(self._banned_until, self._monotonic() + cooldown_seconds)
+            self._generation += 1
             self.cancel_requested.set()
 
-    def ensure_closed(self) -> None:
+    def ensure_closed(self) -> int:
         with self._lock:
             if self._monotonic() < self._banned_until:
                 raise IpBanned(self._banned_until - self._monotonic())
             if self.cancel_requested.is_set():
                 self.cancel_requested.clear()
+            return self._generation
+
+    def ensure_generation(self, generation: int) -> None:
+        with self._lock:
+            if generation != self._generation or self._monotonic() < self._banned_until:
+                remaining = max(0.0, self._banned_until - self._monotonic())
+                raise IpBanned(remaining)
 
 
 _GLOBAL_IP_BAN_CIRCUIT = IpBanCircuit()
@@ -214,11 +223,20 @@ class BinanceHttpClient:
             if delay > 0:
                 self._check_delay(deadline, delay)
                 await self._sleep(delay)
-            self._circuit.ensure_closed()
+            generation = self._circuit.ensure_closed()
             self._check_deadline(deadline)
             await self._governor.reserve(documented_weight)
             try:
-                response = await self._transport.get(path, params=params)
+                if deadline is None:
+                    response = await self._transport.get(path, params=params)
+                else:
+                    try:
+                        async with asyncio.timeout(deadline.remaining()):
+                            response = await self._transport.get(path, params=params)
+                    except TimeoutError as exc:
+                        raise BatchDeadlineExceeded(
+                            "transport exceeded whole-batch deadline"
+                        ) from exc
             except TransportFailure as exc:
                 last_transport_error = exc
                 if attempt == self._max_retries:
@@ -226,6 +244,8 @@ class BinanceHttpClient:
                 await self._sleep_checked(deadline, self._backoff(attempt))
                 continue
 
+            self._check_deadline(deadline)
+            self._circuit.ensure_generation(generation)
             await self._governor.observe_used_weight(
                 _header(response.headers, "X-MBX-USED-WEIGHT-1M")
             )
@@ -236,13 +256,11 @@ class BinanceHttpClient:
                 except (TypeError, ValueError) as exc:
                     raise ContractError("Binance returned malformed JSON") from exc
             if status == 418:
-                retry_after = min(_retry_after(response.headers) or self._ip_ban_fallback, 3600.0)
+                retry_after = _retry_after(response.headers) or self._ip_ban_fallback
                 self._circuit.trip(retry_after)
                 raise IpBanned(retry_after)
             if status == 429:
-                retry_after = min(
-                    _retry_after(response.headers) or self._retry_after_fallback, 60.0
-                )
+                retry_after = _retry_after(response.headers) or self._retry_after_fallback
                 await self._governor.suspend(retry_after)
                 if attempt == self._max_retries:
                     raise RateLimited(retry_after)

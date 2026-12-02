@@ -61,12 +61,18 @@ class WeightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_minute_boundary_resets_and_reconciles_header(self) -> None:
         clock = MutableClock()
-        governor = RequestWeightGovernor(limit=100, headroom=Decimal("0.2"), monotonic=clock)
+        clock.now = 105.0  # starts at epoch minute :45
+        governor = RequestWeightGovernor(
+            limit=100,
+            headroom=Decimal("0.2"),
+            monotonic=clock,
+            epoch_seconds=clock,
+        )
         await governor.reserve(70)
-        clock.now = 59.999
+        clock.now = 119.999
         with self.assertRaises(WeightBudgetExceeded):
             await governor.reserve(11)
-        clock.now = 60.0
+        clock.now = 120.0
         self.assertEqual((await governor.reserve(11)).used, 11)
         self.assertEqual((await governor.observe_used_weight("27")).used, 27)
         clock.now = 180.0
