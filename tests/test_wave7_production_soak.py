@@ -126,6 +126,7 @@ class Transport:
                 ],
             )
         if path == "/fapi/v1/ticker/bookTicker":
+            book_time = self.clock.ms - 20_000 if cycle == 96 else self.clock.ms
             return HttpResponse(
                 200,
                 headers,
@@ -136,7 +137,7 @@ class Transport:
                         "bidQty": "100",
                         "askPrice": "100.01",
                         "askQty": "100",
-                        "time": self.clock.ms,
+                        "time": book_time,
                     }
                 ],
             )
@@ -156,6 +157,7 @@ class Transport:
             )
         if path == "/futures/data/openInterestHist":
             as_of = int(params["endTime"])
+            current_time = as_of - 1 if cycle == 192 else as_of
             return HttpResponse(
                 200,
                 headers,
@@ -165,7 +167,11 @@ class Transport:
                         "sumOpenInterestValue": "100",
                         "timestamp": as_of - 300_000,
                     },
-                    {"symbol": "BTCUSDT", "sumOpenInterestValue": "101", "timestamp": as_of},
+                    {
+                        "symbol": "BTCUSDT",
+                        "sumOpenInterestValue": "101",
+                        "timestamp": current_time,
+                    },
                 ],
             )
         raise AssertionError(path)
