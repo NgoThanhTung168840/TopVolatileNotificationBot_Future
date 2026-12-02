@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import unittest
+from decimal import Decimal
+
+from top_futures_notification_bot.weight import RequestWeightGovernor, WeightBudgetExceeded
+
+
+class MutableClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class WeightTests(unittest.IsolatedAsyncioTestCase):
+    async def test_d2_wgt_01_headroom_and_retry_accounting(self) -> None:
+        clock = MutableClock()
+        governor = RequestWeightGovernor(limit=100, headroom=Decimal("0.25"), monotonic=clock)
+        snapshot = await governor.reserve(40)
+        self.assertEqual(snapshot.usable, 75)
+        self.assertEqual(snapshot.remaining, 35)
+        await governor.reserve(35)
+        with self.assertRaises(WeightBudgetExceeded):
+            await governor.reserve(1)
+
+    async def test_runtime_header_can_raise_observed_usage(self) -> None:
+        clock = MutableClock()
+        governor = RequestWeightGovernor(limit=100, headroom=Decimal("0.25"), monotonic=clock)
+        await governor.reserve(1)
+        snapshot = await governor.observe_used_weight("50")
+        self.assertEqual(snapshot.used, 50)
+        self.assertEqual((await governor.observe_used_weight("bad")).used, 50)
+        self.assertEqual((await governor.observe_used_weight("-1")).used, 50)
+        self.assertEqual((await governor.observe_used_weight(None)).used, 50)
+
+    async def test_d2_wgt_01_realistic_batch_and_projected_retries(self) -> None:
+        governor = RequestWeightGovernor(
+            limit=2400, headroom=Decimal("0.25"), monotonic=MutableClock()
+        )
+        # One time call, exchangeInfo, all-symbol ticker and 600 weight-1 detail calls.
+        snapshot = await governor.reserve(1 + 1 + 40 + 600)
+        self.assertEqual(snapshot.used, 642)
+        self.assertEqual(snapshot.usable, 1800)
+        with self.assertRaises(WeightBudgetExceeded):
+            await governor.reserve(1200)
+
+    async def test_invalid_governor_inputs_and_suspension(self) -> None:
+        clock = MutableClock()
+        for limit, headroom in ((0, Decimal("0.25")), (1, Decimal("0")), (1, Decimal("1"))):
+            with self.subTest(limit=limit, headroom=headroom), self.assertRaises(ValueError):
+                RequestWeightGovernor(limit=limit, headroom=headroom, monotonic=clock)
+        governor = RequestWeightGovernor(limit=10, headroom=Decimal("0.2"), monotonic=clock)
+        with self.assertRaises(ValueError):
+            await governor.reserve(-1)
+        with self.assertRaises(ValueError):
+            await governor.suspend(-1)
+        await governor.suspend(2)
+        self.assertEqual(await governor.suspension_delay(), 2)
