@@ -27,6 +27,27 @@ class Report:
     context: MarketContext
 
 
+@dataclass(frozen=True, slots=True)
+class AlertRedactionContext:
+    bot_token: str
+    main_chat_id: str
+    admin_chat_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.bot_token.strip() or not self.main_chat_id.strip():
+            raise ValueError("alert redaction requires bot token and main chat id")
+        if self.admin_chat_id is not None and not self.admin_chat_id.strip():
+            raise ValueError("configured admin chat id must not be blank")
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        return (
+            (self.bot_token, self.main_chat_id)
+            if self.admin_chat_id is None
+            else (self.bot_token, self.main_chat_id, self.admin_chat_id)
+        )
+
+
 def utf16_units(value: str) -> int:
     return len(value.encode("utf-16-le")) // 2
 
@@ -158,10 +179,14 @@ def _escaped_text_blocks(value: str, *, capacity: int) -> tuple[str, ...]:
 
 
 def render_admin_alert(
-    *, code: str, detail: str, partial_parts: int = 0, secrets: tuple[str, ...] = ()
+    *,
+    code: str,
+    detail: str,
+    redaction: AlertRedactionContext,
+    partial_parts: int = 0,
 ) -> tuple[str, ...]:
-    safe_code = redact_text(code, secrets)
-    safe_detail = redact_text(detail, secrets)
+    safe_code = redact_text(code, redaction.secrets)
+    safe_detail = redact_text(detail, redaction.secrets)
     header = "<b>Technical alert</b>"
     footer = f"Partial delivery: {partial_parts} part(s)"
     capacity = TELEGRAM_LIMIT - utf16_units("<b>Part 999/999</b>\n")

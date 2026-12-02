@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import unittest
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from top_futures_notification_bot.renderer import (
+    AlertRedactionContext,
     Report,
     render_admin_alert,
     render_heartbeat,
@@ -20,6 +22,7 @@ from .helpers import load_json
 from .test_scoring import enriched
 
 NOW = datetime.fromtimestamp(1_796_259_900, tz=UTC)
+REDACTION = AlertRedactionContext("123456:" + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcd", "main-chat")
 
 
 def context() -> MarketContext:
@@ -64,7 +67,9 @@ class RendererTests(unittest.TestCase):
             self.assertEqual(text.count("Binance Futures"), count)
 
     def test_d6_tg_02_escape_unicode_and_admin_distinction(self) -> None:
-        alert = render_admin_alert(code="<FAIL>", detail="bad & unsafe", partial_parts=1)[0]
+        alert = render_admin_alert(
+            code="<FAIL>", detail="bad & unsafe", redaction=REDACTION, partial_parts=1
+        )[0]
         self.assertIn("&lt;FAIL&gt;", alert)
         self.assertIn("bad &amp; unsafe", alert)
         self.assertNotIn("Batch thành công", alert)
@@ -73,20 +78,32 @@ class RendererTests(unittest.TestCase):
     def test_admin_alert_redacts_and_splits_long_unicode_without_cut_entity(self) -> None:
         token = "123456:" + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcd"
         chat_id = "987654321"
+        admin_chat_id = "admin-24680"
         detail = (
             f"https://api.telegram.org/bot{token}/sendMessage chat={chat_id} & "
             + "🧪<unsafe>" * 700
         )
         parts = render_admin_alert(
-            code=f"ERR-{token}", detail=detail, partial_parts=1, secrets=(token, chat_id)
+            code=f"ERR-{token}-{admin_chat_id}",
+            detail=detail + f" admin={admin_chat_id}",
+            partial_parts=1,
+            redaction=AlertRedactionContext(token, chat_id, admin_chat_id),
         )
         self.assertGreater(len(parts), 1)
         self.assertTrue(all(utf16_units(part) <= 4096 for part in parts))
         joined = "".join(parts)
         self.assertNotIn(token, joined)
         self.assertNotIn(chat_id, joined)
+        self.assertNotIn(admin_chat_id, joined)
         self.assertNotIn("<unsafe>", joined)
         self.assertIn("&lt;unsafe&gt;", joined)
+
+    def test_admin_redaction_context_is_required_and_validated(self) -> None:
+        parameter = inspect.signature(render_admin_alert).parameters["redaction"]
+        self.assertIs(parameter.default, inspect.Parameter.empty)
+        for arguments in (("", "main", None), ("token", "", None), ("token", "main", " ")):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                AlertRedactionContext(*arguments)
 
     def test_d6_tg_03_utf16_split_atomic_blocks(self) -> None:
         blocks = ("<b>header</b>", "<b>" + "🧪" * 35 + "</b>", "<i>" + "x" * 70 + "</i>")
