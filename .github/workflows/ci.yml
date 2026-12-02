@@ -36,3 +36,27 @@ jobs:
         run: python -m build --no-isolation --sdist --wheel
       - name: Static endpoint and secret policy
         run: python scripts/security_scan.py
+      - name: Fixture release smoke and dependency integrity
+        run: |
+          python scripts/release_smoke.py
+          python -m pip check
+          python -m venv .release-venv
+          .release-venv/bin/pip install --require-hashes -r requirements-runtime.lock
+          .release-venv/bin/pip install --no-deps dist/top_futures_notification_bot-0.1.0-py3-none-any.whl
+          .release-venv/bin/pip check
+          mkdir -p dist
+          cyclonedx-py environment .release-venv/bin/python --output-format JSON --output-file dist/sbom.cdx.json
+          pip-audit --require-hashes -r requirements-runtime.lock
+          pip-licenses --python .release-venv/bin/python --format=json --output-file=dist/licenses.json
+          python scripts/check_licenses.py dist/licenses.json
+      - name: Build and validate container
+        run: |
+          docker build -t top-futures-notification-bot:ci .
+          docker run --rm -e TOP_FUTURES_RUN_SERVICE=false top-futures-notification-bot:ci
+      - name: Upload release evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: |
+            dist/sbom.cdx.json
+            dist/licenses.json
