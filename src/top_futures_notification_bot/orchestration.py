@@ -89,6 +89,7 @@ class BatchOrchestrator:
         self._lock = asyncio.Lock()
         self._last_successful_as_of: int | None = None
         self._last_dry_run_as_of: int | None = None
+        self._degraded = False
         self.health = HealthCounters()
 
     async def run(self, *, as_of_ms: int, deadline: BatchDeadline) -> BatchOutcome:
@@ -111,10 +112,12 @@ class BatchOrchestrator:
                 raise
             except (TimeoutError, BatchDeadlineExceeded) as exc:
                 self.health.technical_failed += 1
+                self._degraded = True
                 await self._alert("BATCH_DEADLINE", type(exc).__name__)
                 return BatchOutcome.FAILED_TECHNICAL
             except Exception as exc:
                 self.health.technical_failed += 1
+                self._degraded = True
                 self._logger.error(
                     "batch_failed as_of_ms=%s error=%s", as_of_ms, type(exc).__name__
                 )
@@ -163,6 +166,7 @@ class BatchOrchestrator:
         deadline.remaining()
         if not delivery.success:
             self.health.telegram_failed += 1
+            self._degraded = True
             await self._alert(
                 "TELEGRAM_PARTIAL",
                 delivery.error_code or "delivery failed",
@@ -171,6 +175,9 @@ class BatchOrchestrator:
             return BatchOutcome.FAILED_TELEGRAM
         self._state.commit(projection)
         self._last_successful_as_of = as_of_ms
+        if self._degraded:
+            await self._alert("RECOVERY", "batch processing healthy")
+            self._degraded = False
         if success_outcome is BatchOutcome.SUCCESS_REPORTED:
             self.health.reported += 1
         else:

@@ -107,6 +107,36 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
             BatchOutcome.SUCCESS_HEARTBEAT,
         )
 
+    async def test_admin_failure_then_single_recovery(self) -> None:
+        class SequencePipeline(Pipeline):
+            async def build(self, *, as_of_ms: int, deadline: BatchDeadline) -> PipelineSnapshot:
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("core failed")
+                return snapshot()
+
+        admin = Admin()
+        app = BatchOrchestrator(
+            pipeline=SequencePipeline(snapshot()),
+            delivery=Delivery(),
+            admin=admin,
+            state=ReportState(),
+            display_timezone="UTC",
+        )
+        self.assertEqual(
+            await app.run(as_of_ms=AS_OF, deadline=BatchDeadline.after(10)),
+            BatchOutcome.FAILED_TECHNICAL,
+        )
+        self.assertEqual(
+            await app.run(as_of_ms=AS_OF + 300_000, deadline=BatchDeadline.after(10)),
+            BatchOutcome.SUCCESS_HEARTBEAT,
+        )
+        self.assertEqual(
+            await app.run(as_of_ms=AS_OF + 600_000, deadline=BatchDeadline.after(10)),
+            BatchOutcome.SUCCESS_HEARTBEAT,
+        )
+        self.assertEqual([alert[0] for alert in admin.alerts], ["BATCH_TECHNICAL", "RECOVERY"])
+
     async def test_hard_deadline_cancels_pipeline_and_alerts_without_commit(self) -> None:
         cancelled = asyncio.Event()
 

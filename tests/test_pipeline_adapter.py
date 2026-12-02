@@ -43,6 +43,7 @@ class Sources:
         self.stages: list[str] = []
         self.fail_kline: set[str] = set()
         self.reject_premium: set[str] = set()
+        self.empty_tickers = False
 
     async def core(self, *, requested_as_of_ms: int, deadline: BatchDeadline) -> CoreStage:
         self.stages.append("core")
@@ -53,7 +54,7 @@ class Sources:
             MappingProxyType(
                 {
                     symbol: Ticker24h(symbol, Decimal("100000000"), AS_OF_MS)
-                    for symbol in self.symbols
+                    for symbol in (() if self.empty_tickers else self.symbols)
                 }
             ),
             frozenset(),
@@ -126,7 +127,7 @@ class ConcretePipelineTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_stage_order_join_isolation_and_final_context(self) -> None:
-        sources = Sources(("BTCUSDT", "ETHUSDT", "XUSDT"))
+        sources = Sources(("BTCUSDT", "ETHUSDT", "XUSDT", *(f"S{i}USDT" for i in range(7))))
         sources.fail_kline.add("XUSDT")
         sources.reject_premium.add("ETHUSDT")
         result = await self.adapter(sources).build(
@@ -134,10 +135,22 @@ class ConcretePipelineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(sources.stages, ["core", "klines", "books", "premiums", "oi"])
         self.assertEqual([candidate.symbol for candidate in result.candidates], ["BTCUSDT"])
-        self.assertEqual((result.kline_attempted, result.kline_successful), (3, 2))
+        self.assertEqual((result.kline_attempted, result.kline_successful), (10, 9))
         self.assertIsNotNone(result.context.btc)
         self.assertIsNotNone(result.context.eth)
         self.assertNotIn("XUSDT", {candidate.symbol for candidate in result.candidates})
+
+    async def test_coverage_gate_stops_before_book_at_89_and_continues_at_90(self) -> None:
+        symbols = tuple(f"S{i}USDT" for i in range(10))
+        failing = Sources(symbols)
+        failing.fail_kline.update(symbols[:2])
+        with self.assertRaises(ContractError):
+            await self.adapter(failing).build(as_of_ms=AS_OF_MS, deadline=BatchDeadline.after(10))
+        self.assertEqual(failing.stages, ["core", "klines"])
+        passing = Sources(symbols)
+        passing.fail_kline.add(symbols[0])
+        await self.adapter(passing).build(as_of_ms=AS_OF_MS, deadline=BatchDeadline.after(10))
+        self.assertIn("books", passing.stages)
 
     async def test_preliminary_enrichment_is_capped_at_twenty(self) -> None:
         sources = Sources(tuple(f"S{i:02d}USDT" for i in range(25)))
@@ -151,8 +164,18 @@ class ConcretePipelineTests(unittest.IsolatedAsyncioTestCase):
         result = await self.adapter(empty).build(
             as_of_ms=AS_OF_MS, deadline=BatchDeadline.after(10)
         )
-        self.assertEqual((result.kline_attempted, result.kline_successful), (0, 0))
+        self.assertEqual(
+            (result.universe_count, result.kline_attempted, result.kline_successful), (0, 0, 0)
+        )
         self.assertEqual(empty.stages, ["core"])
+
+        filtered = Sources(("BTCUSDT", "ETHUSDT"))
+        filtered.empty_tickers = True
+        filtered_result = await self.adapter(filtered).build(
+            as_of_ms=AS_OF_MS, deadline=BatchDeadline.after(10)
+        )
+        self.assertEqual(filtered_result.universe_count, 2)
+        self.assertEqual(filtered.stages, ["core"])
 
         bad = Sources(("BTCUSDT",))
         original = bad.core

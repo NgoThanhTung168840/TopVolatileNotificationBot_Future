@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
-from .binance_http import BatchDeadline, ContractError
-from .book import BookGateResult
+from .binance_core import fetch_batch_window
+from .binance_http import BatchDeadline, BinanceHttpClient, ContractError
+from .book import BookGateResult, fetch_and_gate_books
 from .candle_metrics import CandleMetrics, MetricError, calculate_candle_metrics, liquidity_gate
+from .config import Settings
 from .domain import Result
-from .klines import Candle
-from .liquidity import LiquidityGateResult
-from .open_interest import OpenInterestChange
+from .klines import Candle, KlineCollector
+from .liquidity import LiquidityGateResult, parse_and_filter_tickers
+from .open_interest import OpenInterestChange, collect_open_interest_changes
 from .orchestration import PipelineSnapshot
-from .premium import PremiumGateResult
+from .premium import PremiumGateResult, fetch_and_gate_premiums
 from .scoring import assemble_enriched_candidates, rank_final_candidates, score_enriched_candidates
 from .selection import UniverseCandidate, build_market_context, score_universe, select_preliminary
-from .universe import ExchangeSnapshot
+from .universe import ExchangeInfoCache, ExchangeSnapshot, parse_exchange_info
+from .weight import RequestWeightGovernor
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,7 @@ class PipelinePolicy:
     top_n: int = 3
     preliminary_composite_count: int = 15
     preliminary_swing_count: int = 5
+    minimum_kline_coverage: Decimal = Decimal("0.90")
 
 
 class PipelineSources(Protocol):
@@ -84,7 +88,9 @@ class ConcretePipelineAdapter:
         if not set(ticker_symbols).issubset(exchange_symbols):
             raise ContractError("ticker stage contains symbol outside exchange universe")
         if not ticker_symbols:
-            return PipelineSnapshot((), build_market_context({}, all_candle_metrics={}), 0, 0, 0, 0)
+            return PipelineSnapshot(
+                (), build_market_context({}, all_candle_metrics={}), len(exchange_symbols), 0, 0, 0
+            )
 
         kline_results = await self._sources.klines(
             ticker_symbols, as_of_ms=as_of_ms, deadline=deadline
@@ -92,6 +98,16 @@ class ConcretePipelineAdapter:
         deadline.remaining()
         if not set(kline_results).issubset(ticker_symbols):
             raise ContractError("kline stage contains unrequested symbol")
+        kline_successful = sum(
+            result.is_success
+            for symbol, result in kline_results.items()
+            if symbol in ticker_symbols
+        )
+        if (
+            Decimal(kline_successful) / Decimal(len(ticker_symbols))
+            < self._policy.minimum_kline_coverage
+        ):
+            raise ContractError("kline coverage below policy")
         all_metrics: dict[str, CandleMetrics] = {}
         for symbol in ticker_symbols:
             result = kline_results.get(symbol)
@@ -165,9 +181,103 @@ class ConcretePipelineAdapter:
             len(exchange_symbols),
             len(scored_universe),
             len(ticker_symbols),
-            sum(
-                result.is_success
-                for symbol, result in kline_results.items()
-                if symbol in ticker_symbols
-            ),
+            kline_successful,
+        )
+
+
+class ProductionPipelineSources:
+    """Production public-REST acquisition using one client, governor, cache and deadline."""
+
+    def __init__(
+        self,
+        *,
+        client: BinanceHttpClient,
+        governor: RequestWeightGovernor,
+        exchange_cache: ExchangeInfoCache,
+        settings: Settings,
+        now_ms: Callable[[], int],
+        max_clock_skew_ms: int = 5_000,
+    ) -> None:
+        self._client, self._governor, self._cache = client, governor, exchange_cache
+        self._settings, self._now_ms = settings, now_ms
+        self._max_clock_skew_ms = max_clock_skew_ms
+        self._klines = KlineCollector(
+            client=client,
+            concurrency=settings.http_concurrency,
+            batch_size=settings.kline_batch_size,
+        )
+
+    async def core(self, *, requested_as_of_ms: int, deadline: BatchDeadline) -> CoreStage:
+        window = await fetch_batch_window(
+            client=self._client,
+            governor=self._governor,
+            local_receive_time_ms=self._now_ms(),
+            max_clock_skew_ms=self._max_clock_skew_ms,
+            deadline=deadline,
+        )
+        if window.as_of_ms != requested_as_of_ms:
+            raise ContractError("server finalized as_of differs from scheduler")
+
+        async def load_exchange() -> ExchangeSnapshot:
+            payload = await self._client.get_json(
+                "/fapi/v1/exchangeInfo", documented_weight=1, deadline=deadline
+            )
+            return parse_exchange_info(payload)
+
+        exchange = await self._cache.get(load_exchange)
+        ticker_payload = await self._client.get_json(
+            "/fapi/v1/ticker/24hr", documented_weight=40, params=None, deadline=deadline
+        )
+        tickers = parse_and_filter_tickers(
+            ticker_payload,
+            universe=exchange.symbols,
+            minimum_quote_volume=self._settings.min_24h_quote_volume,
+        )
+        return CoreStage(window.as_of_ms, window.server_time_ms, exchange, tickers)
+
+    async def klines(
+        self, symbols: tuple[str, ...], *, as_of_ms: int, deadline: BatchDeadline
+    ) -> Mapping[str, Result[tuple[Candle, ...]]]:
+        return await self._klines.collect(symbols, as_of_ms=as_of_ms, deadline=deadline)
+
+    async def books(
+        self, symbols: tuple[str, ...], *, reference_time_ms: int, deadline: BatchDeadline
+    ) -> BookGateResult:
+        return await fetch_and_gate_books(
+            client=self._client,
+            universe=symbols,
+            reference_time_ms=reference_time_ms,
+            maximum_age_ms=self._settings.market_snapshot_max_age_seconds * 1_000,
+            maximum_spread_bps=self._settings.max_spread_bps,
+            minimum_top_book_notional=self._settings.min_top_book_notional,
+            deadline=deadline,
+        )
+
+    async def premiums(
+        self, symbols: tuple[str, ...], *, reference_time_ms: int, deadline: BatchDeadline
+    ) -> PremiumGateResult:
+        return await fetch_and_gate_premiums(
+            client=self._client,
+            symbols=symbols,
+            reference_time_ms=reference_time_ms,
+            maximum_age_ms=self._settings.market_snapshot_max_age_seconds * 1_000,
+            deadline=deadline,
+        )
+
+    async def open_interest(
+        self,
+        symbols: tuple[str, ...],
+        *,
+        as_of_ms: int,
+        reference_time_ms: int,
+        deadline: BatchDeadline,
+    ) -> Mapping[str, Result[OpenInterestChange]]:
+        return await collect_open_interest_changes(
+            client=self._client,
+            symbols=symbols,
+            as_of_ms=as_of_ms,
+            reference_time_ms=reference_time_ms,
+            stale_tolerance_ms=self._settings.oi_stale_tolerance_seconds * 1_000,
+            deadline=deadline,
+            concurrency=self._settings.http_concurrency,
         )

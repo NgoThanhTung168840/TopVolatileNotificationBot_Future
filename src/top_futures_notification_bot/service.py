@@ -1,0 +1,116 @@
+"""Production composition and lifecycle for the scheduled public-market service."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .binance_http import BinanceHttpClient, HttpxTransport, IpBanCircuit
+from .config import Settings
+from .logging_utils import add_rotating_file_handler, configure_logging
+from .orchestration import AdminPort, BatchOrchestrator, DeliveryPort
+from .pipeline_adapter import ConcretePipelineAdapter, PipelinePolicy, ProductionPipelineSources
+from .scheduler import Scheduler
+from .state import ReportState
+from .universe import ExchangeInfoCache
+from .weight import RequestWeightGovernor
+
+
+@dataclass(slots=True)
+class Service:
+    scheduler: Scheduler
+    client: BinanceHttpClient
+
+    async def run(self) -> None:
+        try:
+            await self.scheduler.serve()
+        finally:
+            await self.client.aclose()
+
+    async def shutdown(self, *, timeout_seconds: float) -> None:
+        await self.scheduler.shutdown(timeout_seconds=timeout_seconds)
+        await self.client.aclose()
+
+
+def compose_service(
+    settings: Settings,
+    *,
+    delivery: DeliveryPort | None,
+    admin: AdminPort | None = None,
+    log_path: Path | None = None,
+    now_ms: Any = lambda: int(time.time() * 1000),
+) -> Service:
+    secrets = (
+        settings.telegram_bot_token or "",
+        settings.telegram_chat_id or "",
+        settings.telegram_admin_chat_id or "",
+    )
+    logger = configure_logging(settings.log_level, secrets)
+    if settings.file_log_enabled:
+        if log_path is None:
+            raise ValueError("file logging requires an explicit operational log path")
+        add_rotating_file_handler(
+            logger,
+            path=log_path,
+            max_file_mb=settings.log_max_file_mb,
+            backup_count=settings.log_backup_count,
+            retention_days=settings.log_retention_days,
+            secrets=secrets,
+        )
+    governor = RequestWeightGovernor(
+        limit=2400,
+        headroom=settings.request_weight_headroom,
+        monotonic=time.monotonic,
+        epoch_seconds=time.time,
+    )
+    transport = HttpxTransport(
+        base_url=settings.binance_fapi_base_url,
+        timeout_seconds=float(settings.request_timeout_seconds),
+        concurrency=settings.http_concurrency,
+    )
+    client = BinanceHttpClient(
+        transport=transport,
+        governor=governor,
+        max_retries=settings.max_retries,
+        circuit=IpBanCircuit(monotonic=time.monotonic),
+        request_timeout_seconds=float(settings.request_timeout_seconds),
+    )
+    cache = ExchangeInfoCache(
+        ttl_seconds=settings.exchange_info_ttl_seconds, monotonic=time.monotonic
+    )
+    sources = ProductionPipelineSources(
+        client=client,
+        governor=governor,
+        exchange_cache=cache,
+        settings=settings,
+        now_ms=now_ms,
+    )
+    pipeline = ConcretePipelineAdapter(
+        sources=sources,
+        policy=PipelinePolicy(
+            settings.min_5m_quote_volume,
+            settings.min_5m_trade_count,
+            settings.min_opportunity_score,
+            top_n=settings.top_n,
+            minimum_kline_coverage=settings.min_candle_coverage,
+        ),
+    )
+    orchestrator = BatchOrchestrator(
+        pipeline=pipeline,
+        delivery=delivery,
+        admin=admin,
+        state=ReportState(),
+        display_timezone=settings.display_timezone,
+        minimum_kline_coverage=float(settings.min_candle_coverage),
+        dry_run=settings.dry_run or not settings.telegram_enabled,
+        logger=logger,
+    )
+    scheduler = Scheduler(
+        orchestrator=orchestrator,
+        grace_seconds=settings.report_grace_seconds,
+        batch_timeout_seconds=float(settings.batch_timeout_seconds),
+        now_ms=now_ms,
+    )
+    return Service(scheduler, client)
