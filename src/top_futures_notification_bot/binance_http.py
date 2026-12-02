@@ -135,6 +135,9 @@ class HttpResponse:
 
 
 class AsyncTransport(Protocol):
+    @property
+    def request_timeout_seconds(self) -> float: ...
+
     async def get(
         self, path: str, *, params: Mapping[str, str | int] | None = None
     ) -> HttpResponse: ...
@@ -150,6 +153,7 @@ class HttpxTransport:
             raise ValueError("timeout and concurrency must be positive")
         if base_url != "https://fapi.binance.com":
             raise ValueError("base_url must be the official Binance USD-M Futures origin")
+        self._request_timeout_seconds = timeout_seconds
         limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)
         self._client = httpx.AsyncClient(
             base_url=base_url,
@@ -179,6 +183,10 @@ class HttpxTransport:
             json_error=json_error,
         )
 
+    @property
+    def request_timeout_seconds(self) -> float:
+        return self._request_timeout_seconds
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -200,7 +208,7 @@ class BinanceHttpClient:
         circuit: IpBanCircuit | None = None,
         retry_after_fallback_seconds: float = 1.0,
         ip_ban_fallback_seconds: float = 60.0,
-        request_timeout_seconds: float = 5.0,
+        request_timeout_seconds: float | None = None,
     ) -> None:
         if max_retries < 0:
             raise ValueError("max_retries must not be negative")
@@ -208,8 +216,11 @@ class BinanceHttpClient:
             raise ValueError("429 fallback must be in (0, 60]")
         if not 0 < ip_ban_fallback_seconds <= 3600:
             raise ValueError("418 fallback must be in (0, 3600]")
-        if request_timeout_seconds <= 0:
+        transport_timeout = transport.request_timeout_seconds
+        if transport_timeout <= 0:
             raise ValueError("request timeout must be positive")
+        if request_timeout_seconds is not None and request_timeout_seconds != transport_timeout:
+            raise ValueError("client and transport request timeouts must match")
         self._transport = transport
         self._governor = governor
         self._max_retries = max_retries
@@ -218,7 +229,7 @@ class BinanceHttpClient:
         self._circuit = circuit or _GLOBAL_IP_BAN_CIRCUIT
         self._retry_after_fallback = retry_after_fallback_seconds
         self._ip_ban_fallback = ip_ban_fallback_seconds
-        self._request_timeout = request_timeout_seconds
+        self._request_timeout = transport_timeout
 
     async def get_json(
         self,
@@ -251,6 +262,7 @@ class BinanceHttpClient:
                 raise RuntimeError("HTTP request must run in an asyncio task")
             self._circuit.register(task)
             try:
+                self._circuit.ensure_generation(generation)
                 if deadline is None:
                     response = await self._transport.get(path, params=params)
                 else:

@@ -20,7 +20,7 @@ from top_futures_notification_bot.binance_http import (
     RequestRejected,
     TransportFailure,
 )
-from top_futures_notification_bot.weight import RequestWeightGovernor
+from top_futures_notification_bot.weight import RequestWeightGovernor, WeightSnapshot
 
 
 class MutableClock:
@@ -32,11 +32,14 @@ class MutableClock:
 
 
 class FakeTransport:
-    def __init__(self, outcomes: list[HttpResponse | Exception]) -> None:
+    def __init__(
+        self, outcomes: list[HttpResponse | Exception], *, request_timeout_seconds: float = 5.0
+    ) -> None:
         self.outcomes = outcomes
         self.calls = 0
         self.closed = False
         self.requests: list[tuple[str, Mapping[str, str | int] | None]] = []
+        self.request_timeout_seconds = request_timeout_seconds
 
     async def get(
         self, path: str, *, params: Mapping[str, str | int] | None = None
@@ -53,10 +56,11 @@ class FakeTransport:
 
 
 class ControlledTransport:
-    def __init__(self) -> None:
+    def __init__(self, *, request_timeout_seconds: float = 5.0) -> None:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.cancelled = False
+        self.request_timeout_seconds = request_timeout_seconds
 
     async def get(
         self, path: str, *, params: Mapping[str, str | int] | None = None
@@ -79,6 +83,7 @@ class GateResponseTransport:
         self.response = response
         self.gate = gate
         self.started = asyncio.Event()
+        self.request_timeout_seconds = 5.0
 
     async def get(
         self, path: str, *, params: Mapping[str, str | int] | None = None
@@ -90,6 +95,18 @@ class GateResponseTransport:
 
     async def aclose(self) -> None:
         return None
+
+
+class BlockingGovernor(RequestWeightGovernor):
+    def __init__(self, *, clock: MutableClock) -> None:
+        super().__init__(limit=100, headroom=Decimal("0.2"), monotonic=clock, epoch_seconds=clock)
+        self.reserve_started = asyncio.Event()
+        self.release_reserve = asyncio.Event()
+
+    async def reserve(self, weight: int) -> WeightSnapshot:
+        self.reserve_started.set()
+        await self.release_reserve.wait()
+        return await super().reserve(weight)
 
 
 class HttpClientTests(unittest.IsolatedAsyncioTestCase):
@@ -270,7 +287,7 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
             await client.get_json("/fapi/v1/time", documented_weight=1, deadline=expired)
 
     async def test_slow_transport_is_cancelled_at_whole_batch_deadline(self) -> None:
-        transport = ControlledTransport()
+        transport = ControlledTransport(request_timeout_seconds=0.005)
         clock = MutableClock()
         client = BinanceHttpClient(
             transport=transport,
@@ -317,6 +334,34 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(IpBanned):
             await pending
         self.assertTrue(slow_transport.cancelled)
+
+    async def test_register_rechecks_generation_after_blocked_reserve(self) -> None:
+        clock = MutableClock()
+        circuit = IpBanCircuit(monotonic=clock)
+        governor = BlockingGovernor(clock=clock)
+        candidate_transport = FakeTransport([HttpResponse(200, {}, {"stale": True})])
+        candidate = BinanceHttpClient(
+            transport=candidate_transport,
+            governor=governor,
+            max_retries=0,
+            circuit=circuit,
+        )
+        pending = asyncio.create_task(candidate.get_json("/fapi/v1/time", documented_weight=1))
+        await governor.reserve_started.wait()
+        banning = BinanceHttpClient(
+            transport=FakeTransport([HttpResponse(418, {"Retry-After": "60"})]),
+            governor=RequestWeightGovernor(
+                limit=100, headroom=Decimal("0.2"), monotonic=clock, epoch_seconds=clock
+            ),
+            max_retries=0,
+            circuit=circuit,
+        )
+        with self.assertRaises(IpBanned):
+            await banning.get_json("/fapi/v1/time", documented_weight=1)
+        governor.release_reserve.set()
+        with self.assertRaises(IpBanned):
+            await pending
+        self.assertEqual(candidate_transport.calls, 0)
 
     async def test_concurrent_418_uses_longest_cooldown(self) -> None:
         clock = MutableClock()
@@ -373,3 +418,15 @@ class HttpClientTests(unittest.IsolatedAsyncioTestCase):
         with patch("top_futures_notification_bot.binance_http.httpx.AsyncClient") as constructor:
             HttpxTransport(base_url="https://fapi.binance.com", timeout_seconds=1, concurrency=2)
         self.assertFalse(constructor.call_args.kwargs["trust_env"])
+
+    def test_client_rejects_timeout_contract_mismatch(self) -> None:
+        clock = MutableClock()
+        with self.assertRaises(ValueError):
+            BinanceHttpClient(
+                transport=FakeTransport([], request_timeout_seconds=4),
+                governor=RequestWeightGovernor(
+                    limit=10, headroom=Decimal("0.2"), monotonic=clock, epoch_seconds=clock
+                ),
+                max_retries=0,
+                request_timeout_seconds=5,
+            )
