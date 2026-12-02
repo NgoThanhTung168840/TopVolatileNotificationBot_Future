@@ -52,4 +52,3 @@ source = ["top_futures_notification_bot"]
 [tool.coverage.report]
 fail_under = 90
 show_missing = true
-

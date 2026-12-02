@@ -31,4 +31,3 @@ jobs:
         run: python -m compileall -q src
       - name: Static endpoint and secret policy
         run: python scripts/security_scan.py
-
