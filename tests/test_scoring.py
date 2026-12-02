@@ -52,16 +52,16 @@ def preliminary(
 ) -> PreliminaryCandidate:
     metric = replace(calculate_candle_metrics(candle_series()), volume_5m=Decimal(volume))
     return PreliminaryCandidate(
-        symbol,
-        metric,
-        book(symbol, spread=spread, notional=notional),
-        Decimal(swing5),
-        Decimal(rvol),
-        Decimal(activity),
-        Decimal("0"),
-        1,
-        Decimal(swing1),
-        Decimal(swing15),
+        symbol=symbol,
+        metrics=metric,
+        book=book(symbol, spread=spread, notional=notional),
+        swing_1m_percentile=Decimal(swing1),
+        swing_5m_percentile=Decimal(swing5),
+        swing_15m_percentile=Decimal(swing15),
+        rvol_percentile=Decimal(rvol),
+        activity_percentile=Decimal(activity),
+        preliminary_score=Decimal("0"),
+        swing_rank=1,
     )
 
 
@@ -87,30 +87,75 @@ def enriched(symbol: str, *, change: str = "10", **kwargs: str) -> EnrichedCandi
 
 
 class ScoringTests(unittest.TestCase):
-    def test_d5_scr_01_02_g04_exact_components_and_no_funding_basis_in_score(self) -> None:
-        fixture = load_json("golden/g04_full_ranking.json")
+    def test_d5_scr_01_02_exact_components_and_no_funding_basis_in_score(self) -> None:
         candidate = enriched(
             "A",
-            swing1=str(fixture["swing_1m_percentile"]),
-            swing5=str(fixture["swing_5m_percentile"]),
-            swing15=str(fixture["swing_15m_percentile"]),
-            rvol=str(fixture["relative_volume"]),
-            activity=str(fixture["trade_activity"]),
+            swing1="10",
+            swing5="20",
+            swing15="30",
+            rvol="40",
+            activity="50",
         )
         scored = score_enriched_candidates({"A": candidate})["A"]
-        self.assertEqual(scored.volatility, Decimal(str(fixture["expected_volatility"])))
-        self.assertEqual(scored.oi_activity, Decimal(str(fixture["single_candidate_oi_activity"])))
-        self.assertEqual(
-            scored.execution_quality, Decimal(str(fixture["single_candidate_execution_quality"]))
-        )
-        self.assertEqual(
-            scored.opportunity_score, Decimal(str(fixture["expected_opportunity_score"]))
-        )
+        self.assertEqual(scored.volatility, Decimal("21"))
+        self.assertEqual(scored.oi_activity, Decimal("50"))
+        self.assertEqual(scored.execution_quality, Decimal("50"))
+        self.assertEqual(scored.opportunity_score, Decimal("36.40"))
         changed_display_only = replace(candidate, premium=premium("A", funding="99", basis="-99"))
         self.assertEqual(
             score_enriched_candidates({"A": changed_display_only})["A"].opportunity_score,
             scored.opportunity_score,
         )
+
+    def test_d5_g04_twenty_candidate_raw_to_final_golden(self) -> None:
+        fixture = load_json("golden/g04_full_ranking.json")
+        universe: dict[str, UniverseCandidate] = {}
+        for raw in fixture["raw_candidates"]:
+            symbol = str(raw["symbol"])
+            metric = replace(
+                calculate_candle_metrics(candle_series()),
+                swing_1m=Decimal(str(raw["swing"])),
+                swing_5m=Decimal(str(raw["swing"])),
+                swing_15m=Decimal(str(raw["swing"])),
+                rvol=Decimal(str(raw["activity"])),
+                activity_ratio=Decimal(str(raw["activity"])),
+                volume_5m=Decimal(str(raw["volume"])),
+            )
+            universe[symbol] = UniverseCandidate(
+                symbol,
+                metric,
+                book(symbol, spread=str(raw["spread"]), notional=str(raw["notional"])),
+            )
+        wave4 = score_universe(universe)
+        rejected_symbol = str(fixture["rejected_symbol"])
+        premiums = PremiumGateResult(
+            {symbol: premium(symbol) for symbol in wave4 if symbol != rejected_symbol},
+            {rejected_symbol: ReasonCode.MISSING_PREMIUM},
+        )
+        oi_results = {
+            symbol: Result.success(oi(symbol, str(raw["oi_change"])))
+            for raw in fixture["raw_candidates"]
+            if (symbol := str(raw["symbol"])) != rejected_symbol
+        }
+        assembled, rejected = assemble_enriched_candidates(
+            wave4, premiums=premiums, open_interest=oi_results
+        )
+        self.assertEqual(len(assembled), 20)
+        self.assertEqual(rejected, {rejected_symbol: ReasonCode.MISSING_PREMIUM})
+        scored = score_enriched_candidates(assembled)
+        self.assertEqual(scored["S00"].preliminary.swing_1m_percentile, Decimal("5"))
+        self.assertEqual(scored["S00"].volatility, Decimal("5"))
+        self.assertEqual(scored["S00"].oi_activity, Decimal("0"))
+        ranking = rank_final_candidates(scored, minimum_score=Decimal("0"))
+        expected = fixture["expected_top3"]
+        self.assertEqual(
+            [item.symbol for item in ranking.ranked], [row["symbol"] for row in expected]
+        )
+        for actual, row in zip(ranking.ranked, expected, strict=True):
+            self.assertEqual(actual.volatility, Decimal(str(row["volatility"])))
+            self.assertEqual(actual.oi_activity, Decimal(str(row["oi_activity"])))
+            self.assertEqual(actual.execution_quality, Decimal(str(row["execution_quality"])))
+            self.assertEqual(actual.opportunity_score, Decimal(str(row["opportunity_score"])))
 
     def test_wave4_swing_percentiles_are_preserved_not_recomputed_in_top20(self) -> None:
         universe = {}

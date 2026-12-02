@@ -82,9 +82,37 @@ class SelectionTests(unittest.TestCase):
             Decimal("0"),
             Decimal("0"),
             Decimal("0"),
+            Decimal("0"),
+            Decimal("0"),
             Decimal(score),
             1,
         )
+
+    def test_preliminary_requires_valid_swing_1m_and_15m_percentiles(self) -> None:
+        candidate = self.preliminary("A", 50, 10)
+        for invalid in (Decimal("NaN"), Decimal("-1")):
+            with (
+                self.subTest(field="swing_1m_percentile", invalid=invalid),
+                self.assertRaises(ValueError),
+            ):
+                replace(candidate, swing_1m_percentile=invalid)
+        for invalid in (Decimal("101"), Decimal("Infinity")):
+            with (
+                self.subTest(field="swing_15m_percentile", invalid=invalid),
+                self.assertRaises(ValueError),
+            ):
+                replace(candidate, swing_15m_percentile=invalid)
+        with self.assertRaises(TypeError):
+            PreliminaryCandidate(  # type: ignore[call-arg]
+                symbol="A",
+                metrics=candidate.metrics,
+                book=candidate.book,
+                swing_5m_percentile=Decimal("0"),
+                rvol_percentile=Decimal("0"),
+                activity_percentile=Decimal("0"),
+                preliminary_score=Decimal("0"),
+                swing_rank=1,
+            )
 
     def test_d4_sel_01_swing_outlier_is_supplemental(self) -> None:
         fixture = load_json("golden/g03_selection.json")

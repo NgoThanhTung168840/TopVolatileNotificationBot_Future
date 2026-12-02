@@ -43,10 +43,14 @@ def parse_open_interest_history(
     *,
     symbol: str,
     as_of_ms: int,
+    reference_time_ms: int | None = None,
     stale_tolerance_ms: int,
 ) -> OpenInterestChange:
     if not 0 <= stale_tolerance_ms <= 90_000:
         raise ValueError("OI stale tolerance must be in [0, 90000]ms")
+    received_at = as_of_ms if reference_time_ms is None else reference_time_ms
+    if not 0 <= received_at - as_of_ms <= stale_tolerance_ms:
+        raise OpenInterestContractError(ReasonCode.STALE_OI, "OI snapshot exceeded freshness delay")
     if not isinstance(payload, list):
         raise OpenInterestContractError(
             ReasonCode.MISALIGNED_OI, "openInterestHist response must be an array"
@@ -65,9 +69,13 @@ def parse_open_interest_history(
         records.append((timestamp, value))
     if len({timestamp for timestamp, _ in records}) != len(records):
         raise OpenInterestContractError(ReasonCode.DUPLICATE_OI_TIMESTAMP, "duplicate OI timestamp")
+    if len(records) > 2:
+        raise OpenInterestContractError(
+            ReasonCode.MISALIGNED_OI, "OI response contains records outside the two boundaries"
+        )
     prior_target = as_of_ms - FIVE_MINUTES_MS
-    prior = _unique_match(records, prior_target, stale_tolerance_ms)
-    current = _unique_match(records, as_of_ms, stale_tolerance_ms)
+    prior = _exact_match(records, prior_target)
+    current = _exact_match(records, as_of_ms)
     if prior is None:
         reason = ReasonCode.MISSING_OI_PRIOR if len(records) < 2 else ReasonCode.STALE_OI
         raise OpenInterestContractError(reason, "missing or stale prior OI boundary")
@@ -88,10 +96,8 @@ def parse_open_interest_history(
     )
 
 
-def _unique_match(
-    records: list[tuple[int, Decimal]], target: int, tolerance: int
-) -> tuple[int, Decimal] | None:
-    matches = [record for record in records if abs(record[0] - target) <= tolerance]
+def _exact_match(records: list[tuple[int, Decimal]], target: int) -> tuple[int, Decimal] | None:
+    matches = [record for record in records if record[0] == target]
     if len(matches) > 1:
         raise OpenInterestContractError(ReasonCode.MISALIGNED_OI, "ambiguous OI boundary")
     return matches[0] if matches else None
@@ -102,6 +108,7 @@ async def fetch_open_interest_change(
     client: BinanceHttpClient,
     symbol: str,
     as_of_ms: int,
+    reference_time_ms: int | None = None,
     stale_tolerance_ms: int,
     deadline: BatchDeadline,
 ) -> Result[OpenInterestChange]:
@@ -112,9 +119,9 @@ async def fetch_open_interest_change(
             params={
                 "symbol": symbol,
                 "period": "5m",
-                "startTime": as_of_ms - FIVE_MINUTES_MS - stale_tolerance_ms,
-                "endTime": as_of_ms + stale_tolerance_ms,
-                "limit": 4,
+                "startTime": as_of_ms - FIVE_MINUTES_MS,
+                "endTime": as_of_ms,
+                "limit": 2,
             },
             deadline=deadline,
         )
@@ -123,6 +130,7 @@ async def fetch_open_interest_change(
                 payload,
                 symbol=symbol,
                 as_of_ms=as_of_ms,
+                reference_time_ms=reference_time_ms,
                 stale_tolerance_ms=stale_tolerance_ms,
             )
         )
@@ -135,6 +143,7 @@ async def collect_open_interest_changes(
     client: BinanceHttpClient,
     symbols: Iterable[str],
     as_of_ms: int,
+    reference_time_ms: int | None = None,
     stale_tolerance_ms: int,
     deadline: BatchDeadline,
     concurrency: int = 8,
@@ -153,6 +162,7 @@ async def collect_open_interest_changes(
                     client=client,
                     symbol=symbol,
                     as_of_ms=as_of_ms,
+                    reference_time_ms=reference_time_ms,
                     stale_tolerance_ms=stale_tolerance_ms,
                     deadline=deadline,
                 )

@@ -24,13 +24,21 @@ class PreliminaryCandidate:
     symbol: str
     metrics: CandleMetrics
     book: BookSnapshot
+    swing_1m_percentile: Decimal
     swing_5m_percentile: Decimal
+    swing_15m_percentile: Decimal
     rvol_percentile: Decimal
     activity_percentile: Decimal
     preliminary_score: Decimal
     swing_rank: int
-    swing_1m_percentile: Decimal = Decimal("0")
-    swing_15m_percentile: Decimal = Decimal("0")
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("swing_1m_percentile", self.swing_1m_percentile),
+            ("swing_15m_percentile", self.swing_15m_percentile),
+        ):
+            if not value.is_finite() or not Decimal("0") <= value <= Decimal("100"):
+                raise ValueError(f"{name} must be finite and in [0, 100]")
 
 
 @dataclass(frozen=True, slots=True)

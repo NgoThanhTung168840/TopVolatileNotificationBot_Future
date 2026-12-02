@@ -59,9 +59,34 @@ class OpenInterestTests(unittest.TestCase):
                 self.parse(payload)
             self.assertEqual(context.exception.reason, reason)
 
-    def test_tolerance_boundary_and_sum_value_field(self) -> None:
-        result = self.parse([point(PRIOR + 90_000, "100"), point(AS_OF - 90_000, "90")])
-        self.assertEqual(result.change_percent, Decimal("-10.0"))
+    def test_boundary_alignment_is_exact_and_tolerance_is_freshness_only(self) -> None:
+        with self.assertRaises(OpenInterestContractError) as context:
+            self.parse([point(PRIOR + 90_000, "100"), point(AS_OF - 90_000, "90")])
+        self.assertEqual(context.exception.reason, ReasonCode.STALE_OI)
+        with self.assertRaises(OpenInterestContractError) as context:
+            self.parse([point(PRIOR, "100"), point(AS_OF + 1, "110")])
+        self.assertEqual(context.exception.reason, ReasonCode.STALE_OI)
+        exact = [point(PRIOR, "100"), point(AS_OF, "110")]
+        parsed = parse_open_interest_history(
+            exact,
+            symbol="BTCUSDT",
+            as_of_ms=AS_OF,
+            reference_time_ms=AS_OF + 90_000,
+            stale_tolerance_ms=90_000,
+        )
+        self.assertEqual(parsed.change_percent, Decimal("10.0"))
+        for received_at in (AS_OF - 1, AS_OF + 90_001):
+            with self.assertRaises(OpenInterestContractError) as context:
+                parse_open_interest_history(
+                    exact,
+                    symbol="BTCUSDT",
+                    as_of_ms=AS_OF,
+                    reference_time_ms=received_at,
+                    stale_tolerance_ms=90_000,
+                )
+            self.assertEqual(context.exception.reason, ReasonCode.STALE_OI)
+
+    def test_sum_value_field_and_contract_shape(self) -> None:
         wrong_field = [
             {"symbol": "BTCUSDT", "sumOpenInterest": "100", "timestamp": PRIOR},
             point(AS_OF, "100"),
@@ -104,11 +129,16 @@ class OpenInterestFetchTests(unittest.IsolatedAsyncioTestCase):
             {
                 "symbol": "BTCUSDT",
                 "period": "5m",
-                "startTime": PRIOR - 90_000,
-                "endTime": AS_OF + 90_000,
-                "limit": 4,
+                "startTime": PRIOR,
+                "endTime": AS_OF,
+                "limit": 2,
             },
         )
+        request_params = transport.requests[0][1]
+        assert request_params is not None
+        end_time = request_params["endTime"]
+        assert isinstance(end_time, int)
+        self.assertLessEqual(end_time, AS_OF)
 
     async def test_collector_caps_enrichment_at_twenty(self) -> None:
         clock = MutableClock()

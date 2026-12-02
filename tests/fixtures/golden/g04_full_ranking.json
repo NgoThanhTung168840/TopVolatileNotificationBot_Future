@@ -1,11 +1,31 @@
 {
-  "swing_1m_percentile": 10,
-  "swing_5m_percentile": 20,
-  "swing_15m_percentile": 30,
-  "relative_volume": 40,
-  "trade_activity": 50,
-  "single_candidate_oi_activity": 50,
-  "single_candidate_execution_quality": 50,
-  "expected_volatility": 21,
-  "expected_opportunity_score": 36.4
+  "rejected_symbol": "DROP",
+  "raw_candidates": [
+    {"symbol":"DROP","swing":0,"activity":0,"volume":1,"spread":99,"notional":1,"oi_change":0},
+    {"symbol":"S00","swing":1,"activity":1,"volume":1000,"spread":20,"notional":1000,"oi_change":1},
+    {"symbol":"S01","swing":2,"activity":2,"volume":2000,"spread":19,"notional":2000,"oi_change":2},
+    {"symbol":"S02","swing":3,"activity":3,"volume":3000,"spread":18,"notional":3000,"oi_change":3},
+    {"symbol":"S03","swing":4,"activity":4,"volume":4000,"spread":17,"notional":4000,"oi_change":4},
+    {"symbol":"S04","swing":5,"activity":5,"volume":5000,"spread":16,"notional":5000,"oi_change":5},
+    {"symbol":"S05","swing":6,"activity":6,"volume":6000,"spread":15,"notional":6000,"oi_change":6},
+    {"symbol":"S06","swing":7,"activity":7,"volume":7000,"spread":14,"notional":7000,"oi_change":7},
+    {"symbol":"S07","swing":8,"activity":8,"volume":8000,"spread":13,"notional":8000,"oi_change":8},
+    {"symbol":"S08","swing":9,"activity":9,"volume":9000,"spread":12,"notional":9000,"oi_change":9},
+    {"symbol":"S09","swing":10,"activity":10,"volume":10000,"spread":11,"notional":10000,"oi_change":10},
+    {"symbol":"S10","swing":11,"activity":11,"volume":11000,"spread":10,"notional":11000,"oi_change":11},
+    {"symbol":"S11","swing":12,"activity":12,"volume":12000,"spread":9,"notional":12000,"oi_change":12},
+    {"symbol":"S12","swing":13,"activity":13,"volume":13000,"spread":8,"notional":13000,"oi_change":13},
+    {"symbol":"S13","swing":14,"activity":14,"volume":14000,"spread":7,"notional":14000,"oi_change":14},
+    {"symbol":"S14","swing":15,"activity":15,"volume":15000,"spread":6,"notional":15000,"oi_change":15},
+    {"symbol":"S15","swing":16,"activity":16,"volume":16000,"spread":5,"notional":16000,"oi_change":16},
+    {"symbol":"S16","swing":17,"activity":17,"volume":17000,"spread":4,"notional":17000,"oi_change":17},
+    {"symbol":"S17","swing":18,"activity":18,"volume":18000,"spread":3,"notional":18000,"oi_change":18},
+    {"symbol":"S18","swing":19,"activity":19,"volume":19000,"spread":2,"notional":19000,"oi_change":19},
+    {"symbol":"S19","swing":20,"activity":20,"volume":20000,"spread":1,"notional":20000,"oi_change":20}
+  ],
+  "expected_top3": [
+    {"symbol":"S19","volatility":"100","oi_activity":"100","execution_quality":"100","opportunity_score":"100.00"},
+    {"symbol":"S18","volatility":"95","oi_activity":"94.73684210526315789473684211","execution_quality":"94.73684210526315789473684211","opportunity_score":"94.93421052631578947368421053"},
+    {"symbol":"S17","volatility":"90","oi_activity":"89.47368421052631578947368421","execution_quality":"89.47368421052631578947368421","opportunity_score":"89.86842105263157894736842105"}
+  ]
 }
