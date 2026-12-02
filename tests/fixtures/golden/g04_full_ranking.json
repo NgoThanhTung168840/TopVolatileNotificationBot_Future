@@ -1,0 +1,11 @@
+{
+  "swing_1m_percentile": 10,
+  "swing_5m_percentile": 20,
+  "swing_15m_percentile": 30,
+  "relative_volume": 40,
+  "trade_activity": 50,
+  "single_candidate_oi_activity": 50,
+  "single_candidate_execution_quality": 50,
+  "expected_volatility": 21,
+  "expected_opportunity_score": 36.4
+}

@@ -29,6 +29,8 @@ class PreliminaryCandidate:
     activity_percentile: Decimal
     preliminary_score: Decimal
     swing_rank: int
+    swing_1m_percentile: Decimal = Decimal("0")
+    swing_15m_percentile: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +64,12 @@ def score_universe(
     swing_pct = average_rank_percentiles(
         {symbol: candidate.metrics.swing_5m for symbol, candidate in candidates.items()}
     )
+    swing_1m_pct = average_rank_percentiles(
+        {symbol: candidate.metrics.swing_1m for symbol, candidate in candidates.items()}
+    )
+    swing_15m_pct = average_rank_percentiles(
+        {symbol: candidate.metrics.swing_15m for symbol, candidate in candidates.items()}
+    )
     rvol_pct = average_rank_percentiles(
         {symbol: candidate.metrics.rvol for symbol, candidate in candidates.items()}
     )
@@ -91,6 +99,8 @@ def score_universe(
                 + Decimal("0.20") * activity_pct[symbol]
             ),
             swing_rank=swing_ranks[symbol],
+            swing_1m_percentile=swing_1m_pct[symbol],
+            swing_15m_percentile=swing_15m_pct[symbol],
         )
         for symbol, candidate in candidates.items()
     }
