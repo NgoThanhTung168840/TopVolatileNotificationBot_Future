@@ -92,12 +92,80 @@ class Transport:
                 return HttpResponse(429, {"Retry-After": "1"}, {})
             if cycle == 211:
                 return HttpResponse(418, {"Retry-After": "60"}, {})
+            quote = "100000000" if cycle % 48 == 0 else "0"
             return HttpResponse(
                 200,
                 headers,
                 [
-                    {"symbol": "BTCUSDT", "quoteVolume": "0", "closeTime": self.clock.ms},
+                    {"symbol": "BTCUSDT", "quoteVolume": quote, "closeTime": self.clock.ms},
                     {"symbol": "ETHUSDT", "quoteVolume": "0", "closeTime": self.clock.ms},
+                ],
+            )
+        if path == "/fapi/v1/klines":
+            as_of = int(params["endTime"]) + 1
+            start = as_of - 65 * 60_000
+            return HttpResponse(
+                200,
+                headers,
+                [
+                    [
+                        start + index * 60_000,
+                        "100",
+                        "101",
+                        "99",
+                        "100",
+                        "0",
+                        start + (index + 1) * 60_000 - 1,
+                        "20000",
+                        50,
+                        "0",
+                        "0",
+                        "0",
+                    ]
+                    for index in range(65)
+                ],
+            )
+        if path == "/fapi/v1/ticker/bookTicker":
+            return HttpResponse(
+                200,
+                headers,
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        "bidPrice": "100",
+                        "bidQty": "100",
+                        "askPrice": "100.01",
+                        "askQty": "100",
+                        "time": self.clock.ms,
+                    }
+                ],
+            )
+        if path == "/fapi/v1/premiumIndex":
+            return HttpResponse(
+                200,
+                headers,
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        "markPrice": "100",
+                        "indexPrice": "99.9",
+                        "lastFundingRate": "0.0001",
+                        "time": self.clock.ms,
+                    }
+                ],
+            )
+        if path == "/futures/data/openInterestHist":
+            as_of = int(params["endTime"])
+            return HttpResponse(
+                200,
+                headers,
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        "sumOpenInterestValue": "100",
+                        "timestamp": as_of - 300_000,
+                    },
+                    {"symbol": "BTCUSDT", "sumOpenInterestValue": "101", "timestamp": as_of},
                 ],
             )
         raise AssertionError(path)
@@ -163,7 +231,7 @@ class ProductionSoakTests(unittest.IsolatedAsyncioTestCase):
         pipeline = ConcretePipelineAdapter(
             sources=sources,
             policy=PipelinePolicy(
-                Decimal("100000"), 200, Decimal("60"), minimum_kline_coverage=Decimal("0.90")
+                Decimal("100000"), 200, Decimal("0"), minimum_kline_coverage=Decimal("0.90")
             ),
         )
         delivery = Delivery(clock)
@@ -215,6 +283,7 @@ class ProductionSoakTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dict(state.committed), {})
             self.assertIn(BatchOutcome.FAILED_TECHNICAL, outcomes)
             self.assertIn(BatchOutcome.FAILED_TELEGRAM, outcomes)
+            self.assertIn(BatchOutcome.SUCCESS_REPORTED, outcomes)
             self.assertIn("BATCH_TECHNICAL", admin.codes)
             self.assertIn("TELEGRAM_PARTIAL", admin.codes)
             weight = await governor.snapshot()

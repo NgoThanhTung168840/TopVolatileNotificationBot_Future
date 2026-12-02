@@ -8,13 +8,16 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .admin import AdminRecovery
 from .binance_http import BinanceHttpClient, HttpxTransport, IpBanCircuit
 from .config import Settings
 from .logging_utils import add_rotating_file_handler, configure_logging
 from .orchestration import AdminPort, BatchOrchestrator, DeliveryPort
 from .pipeline_adapter import ConcretePipelineAdapter, PipelinePolicy, ProductionPipelineSources
+from .renderer import AlertRedactionContext
 from .scheduler import Scheduler
 from .state import ReportState
+from .telegram import AdminAlertCooldown, HttpxTelegramTransport, TelegramSender
 from .universe import ExchangeInfoCache
 from .weight import RequestWeightGovernor
 
@@ -24,11 +27,14 @@ class Service:
     scheduler: Scheduler
     client: BinanceHttpClient
     _closed: bool = False
+    telegram_senders: tuple[TelegramSender, ...] = ()
 
     async def _close_once(self) -> None:
         if not self._closed:
             self._closed = True
             await self.client.aclose()
+            for sender in self.telegram_senders:
+                await sender.aclose()
 
     async def run(self) -> None:
         try:
@@ -44,7 +50,7 @@ class Service:
 def compose_service(
     settings: Settings,
     *,
-    delivery: DeliveryPort | None,
+    delivery: DeliveryPort | None = None,
     admin: AdminPort | None = None,
     log_path: Path | None = None,
     now_ms: Any = lambda: int(time.time() * 1000),
@@ -84,6 +90,41 @@ def compose_service(
         circuit=IpBanCircuit(monotonic=time.monotonic),
         request_timeout_seconds=float(settings.request_timeout_seconds),
     )
+    telegram_senders: list[TelegramSender] = []
+    if settings.telegram_enabled and delivery is None:
+        assert settings.telegram_bot_token is not None
+        assert settings.telegram_chat_id is not None
+        main_sender = TelegramSender(
+            token=settings.telegram_bot_token,
+            chat_id=settings.telegram_chat_id,
+            transport=HttpxTelegramTransport(
+                timeout_seconds=float(settings.request_timeout_seconds)
+            ),
+            request_timeout_seconds=float(settings.request_timeout_seconds),
+            max_retries=settings.max_retries,
+        )
+        delivery = main_sender
+        telegram_senders.append(main_sender)
+        if settings.telegram_admin_chat_id and admin is None:
+            admin_sender = TelegramSender(
+                token=settings.telegram_bot_token,
+                chat_id=settings.telegram_admin_chat_id,
+                transport=HttpxTelegramTransport(
+                    timeout_seconds=float(settings.request_timeout_seconds)
+                ),
+                request_timeout_seconds=float(settings.request_timeout_seconds),
+                max_retries=settings.max_retries,
+            )
+            admin = AdminRecovery(
+                sender=admin_sender,
+                cooldown=AdminAlertCooldown(settings.admin_alert_cooldown_seconds, secrets=secrets),
+                redaction=AlertRedactionContext(
+                    settings.telegram_bot_token,
+                    settings.telegram_chat_id,
+                    settings.telegram_admin_chat_id,
+                ),
+            )
+            telegram_senders.append(admin_sender)
     cache = ExchangeInfoCache(
         ttl_seconds=settings.exchange_info_ttl_seconds, monotonic=time.monotonic
     )
@@ -120,4 +161,4 @@ def compose_service(
         batch_timeout_seconds=float(settings.batch_timeout_seconds),
         now_ms=now_ms,
     )
-    return Service(scheduler, client)
+    return Service(scheduler, client, telegram_senders=tuple(telegram_senders))

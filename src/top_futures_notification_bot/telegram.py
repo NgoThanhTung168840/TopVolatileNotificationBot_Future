@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+import httpx
+
 from .binance_http import BatchDeadline, BatchDeadlineExceeded
 from .endpoints import is_allowed_telegram_url
 from .logging_utils import redact_text
@@ -21,6 +23,33 @@ class TelegramResponse:
 
 class TelegramTransport(Protocol):
     async def post(self, url: str, *, json: dict[str, Any], timeout: float) -> TelegramResponse: ...
+
+    async def aclose(self) -> None: ...
+
+
+class HttpxTelegramTransport:
+    """Production Telegram transport; errors never include the token-bearing URL."""
+
+    def __init__(self, *, timeout_seconds: float = 5) -> None:
+        if timeout_seconds <= 0:
+            raise ValueError("Telegram timeout must be positive")
+        self._client = httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout_seconds), follow_redirects=False, trust_env=False
+        )
+
+    async def post(self, url: str, *, json: dict[str, Any], timeout: float) -> TelegramResponse:
+        try:
+            response = await self._client.post(url, json=json, timeout=timeout)
+        except httpx.TransportError as exc:
+            raise RuntimeError("Telegram transport failed") from exc
+        try:
+            payload: Any = response.json()
+        except ValueError:
+            payload = None
+        return TelegramResponse(response.status_code, payload)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +85,9 @@ class TelegramSender:
         self._timeout = request_timeout_seconds
         self._max_retries = max_retries
         self._sleep = sleep
+
+    async def aclose(self) -> None:
+        await self._transport.aclose()
 
     async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
         if not parts:
