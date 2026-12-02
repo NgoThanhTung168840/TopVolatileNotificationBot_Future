@@ -26,6 +26,9 @@ def raw_series(
             start + (index + 1) * MINUTE_MS - 1,
             quote_volume,
             trades,
+            "0",
+            "0",
+            "0",
         ]
         for index in range(count)
     ]
@@ -44,8 +47,8 @@ def candle_series(
             Candle(
                 open_time_ms=start + index * MINUTE_MS,
                 open=Decimal("100"),
-                high=Decimal("100"),
-                low=Decimal("100"),
+                high=Decimal("101") if index >= 60 else Decimal("100"),
+                low=Decimal("99") if index >= 60 else Decimal("100"),
                 close=Decimal("100"),
                 close_time_ms=start + (index + 1) * MINUTE_MS - 1,
                 quote_volume=Decimal(str(volume)),

@@ -18,7 +18,7 @@ class CandleMetrics:
     swing_5m: Decimal
     swing_15m: Decimal
     return_5m: Decimal
-    position_5m: Decimal | None
+    position_5m: Decimal
     volume_5m: Decimal
     rvol: Decimal
     trade_count_5m: int
@@ -46,7 +46,9 @@ def calculate_candle_metrics(candles: tuple[Candle, ...]) -> CandleMetrics:
     high_5m = max(candle.high for candle in current)
     low_5m = min(candle.low for candle in current)
     close = current[-1].close
-    position = None if high_5m == low_5m else (close - low_5m) / (high_5m - low_5m) * HUNDRED
+    if high_5m == low_5m:
+        raise MetricError(ReasonCode.INVALID_POSITION, "5m high and low must differ")
+    position = (close - low_5m) / (high_5m - low_5m) * HUNDRED
     return CandleMetrics(
         swing_1m=_swing(candles[-1:]),
         swing_5m=_swing(current),

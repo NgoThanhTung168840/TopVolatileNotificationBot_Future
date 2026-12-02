@@ -34,9 +34,16 @@ class CandleMetricTests(unittest.TestCase):
         self.assertEqual(metrics.position_5m, Decimal(fixture["expected_position_5m"]))
 
     def test_d3_met_02_position_flat_low_and_high(self) -> None:
-        flat = calculate_candle_metrics(candle_series())
-        self.assertIsNone(flat.position_5m)
         candles = list(candle_series())
+        flat = tuple(
+            replace(candle, high=Decimal("100"), low=Decimal("100"), close=Decimal("100"))
+            if index >= 60
+            else candle
+            for index, candle in enumerate(candles)
+        )
+        with self.assertRaises(MetricError) as context:
+            calculate_candle_metrics(flat)
+        self.assertEqual(context.exception.reason, ReasonCode.INVALID_POSITION)
         for close, expected in ((Decimal("90"), Decimal("0")), (Decimal("110"), Decimal("100"))):
             modified = list(candles)
             for index in range(60, 65):

@@ -69,8 +69,8 @@ def parse_kline_series(payload: Any, *, as_of_ms: int) -> tuple[Candle, ...]:
 
 
 def _parse_candle(raw: Any) -> Candle:
-    if not isinstance(raw, list) or len(raw) < 9:
-        raise KlineContractError(ReasonCode.INVALID_OHLC, "kline must contain fields 0..8")
+    if not isinstance(raw, list) or len(raw) != 12:
+        raise KlineContractError(ReasonCode.INVALID_OHLC, "kline must contain exactly 12 fields")
     try:
         open_time = parse_timestamp_ms(raw[0], field_name="kline.openTime")
         close_time = parse_timestamp_ms(raw[6], field_name="kline.closeTime")

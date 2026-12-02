@@ -91,6 +91,14 @@ class KlineParserTests(unittest.TestCase):
                 parse_kline_series(payload, as_of_ms=AS_OF_MS)
             self.assertEqual(context.exception.reason, reason)
 
+    def test_kline_tuple_requires_exactly_12_fields(self) -> None:
+        for length in (11, 13):
+            payload = raw_series()
+            payload[0] = payload[0][:length] if length == 11 else [*payload[0], "extra"]
+            with self.subTest(length=length), self.assertRaises(KlineContractError) as context:
+                parse_kline_series(payload, as_of_ms=AS_OF_MS)
+            self.assertEqual(context.exception.reason, ReasonCode.INVALID_OHLC)
+
 
 class KlineCollectorTests(unittest.IsolatedAsyncioTestCase):
     async def test_d3_fanout_uses_exact_params_and_handles_over_500(self) -> None:
