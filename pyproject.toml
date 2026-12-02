@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Read-only Binance USD-M Futures opportunity notification bot"
 readme = "README.md"
 requires-python = ">=3.12"
-license = "Proprietary"
+license = "LicenseRef-Proprietary"
 authors = [{ name = "TopFuturesNotificationBot maintainers" }]
 dependencies = [
   "httpx>=0.28,<1",
@@ -17,10 +17,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "build>=1.2,<2",
   "mypy>=1.15,<2",
   "pytest>=8.3,<10",
   "pytest-cov>=6,<8",
   "ruff>=0.11,<1",
+  "setuptools>=75,<83",
+  "wheel>=0.45,<1",
 ]
 
 [project.scripts]

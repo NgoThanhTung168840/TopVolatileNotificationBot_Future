@@ -21,3 +21,20 @@ Bot quan sát độc lập cho **Binance USDⓈ-M Futures**, chỉ theo dõi h�
 - Không phát tín hiệu LONG/SHORT, không đặt lệnh và không dùng Binance API key.
 - Không lưu lịch sử thị trường hoặc log nghiệp vụ dài hạn.
 - Thiết kế REST-first, dùng nến 1 phút đã đóng và chạy sau mỗi mốc 5 phút.
+
+## Quality gates
+
+```powershell
+python -m pip install --require-hashes -r requirements-dev.lock
+python -m pip install --no-deps -e .
+python -I -c "import top_futures_notification_bot; print(top_futures_notification_bot.__file__)"
+ruff format --check .
+ruff check .
+python -m mypy
+python -m pytest --cov --cov-report=term-missing
+python scripts/security_scan.py
+python -m build --no-isolation --sdist --wheel
+```
+
+The isolated import is run from outside the checkout in CI. This prevents a working-directory
+or `PYTHONPATH` import from hiding invalid package metadata or a failed editable installation.
