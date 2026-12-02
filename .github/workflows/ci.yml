@@ -21,6 +21,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --require-hashes -r requirements-dev.lock
           python -m pip install --no-deps -e .
+      - name: Verify installed package outside checkout import path
+        working-directory: ${{ runner.temp }}
+        run: python -I -c "import top_futures_notification_bot; print(top_futures_notification_bot.__file__)"
       - name: Ruff
         run: ruff format --check . && ruff check .
       - name: Mypy
@@ -29,5 +32,7 @@ jobs:
         run: pytest --cov --cov-report=term-missing
       - name: Compile package
         run: python -m compileall -q src
+      - name: Build distribution artifacts
+        run: python -m build --no-isolation --sdist --wheel
       - name: Static endpoint and secret policy
         run: python scripts/security_scan.py

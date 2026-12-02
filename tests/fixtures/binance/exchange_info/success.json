@@ -1,0 +1,13 @@
+{
+  "rateLimits": [
+    {"rateLimitType": "REQUEST_WEIGHT", "interval": "MINUTE", "intervalNum": 1, "limit": 2400}
+  ],
+  "symbols": [
+    {"symbol": "BTCUSDT", "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "TRADING"},
+    {"symbol": "ETHUSDT", "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "TRADING"},
+    {"symbol": "BTCUSDC", "quoteAsset": "USDC", "contractType": "PERPETUAL", "status": "TRADING"},
+    {"symbol": "BTCUSDT_270101", "quoteAsset": "USDT", "contractType": "CURRENT_QUARTER", "status": "TRADING"},
+    {"symbol": "OLDUSDT", "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "SETTLING"}
+  ],
+  "unknownFutureField": {"accepted": true}
+}
