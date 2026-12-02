@@ -208,6 +208,9 @@ cython_debug/
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 
+# Local Git worktrees used for staged implementation
+.worktrees/
+
 # Ruff stuff:
 .ruff_cache/
 
