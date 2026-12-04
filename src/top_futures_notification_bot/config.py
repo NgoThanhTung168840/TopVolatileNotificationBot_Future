@@ -106,6 +106,16 @@ class Settings:
     rapid_pending_queue_capacity: int = 100
     rapid_telegram_max_alerts_per_minute: int = 6
 
+    trend_alert_enabled: bool = False
+    trend_shadow_enabled: bool = False
+    trend_accelerating_update_enabled: bool = False
+    trend_calibration_artifact_path: str | None = None
+    trend_calibration_artifact_sha256: str | None = None
+    trend_verification_deadline_seconds: int = 8
+    trend_verification_concurrency: int = 4
+    trend_pending_queue_capacity: int = 100
+    trend_telegram_max_alerts_per_minute: int = 6
+
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
         """Build settings from an environment-like mapping."""
@@ -236,6 +246,26 @@ class Settings:
                 "RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE",
                 defaults.rapid_telegram_max_alerts_per_minute,
             ),
+            trend_alert_enabled=boolean("TREND_ALERT_ENABLED", defaults.trend_alert_enabled),
+            trend_shadow_enabled=boolean("TREND_SHADOW_ENABLED", defaults.trend_shadow_enabled),
+            trend_accelerating_update_enabled=boolean(
+                "TREND_ACCELERATING_UPDATE_ENABLED", defaults.trend_accelerating_update_enabled
+            ),
+            trend_calibration_artifact_path=secret("TREND_CALIBRATION_ARTIFACT_PATH"),
+            trend_calibration_artifact_sha256=secret("TREND_CALIBRATION_ARTIFACT_SHA256"),
+            trend_verification_deadline_seconds=integer(
+                "TREND_VERIFICATION_DEADLINE_SECONDS", defaults.trend_verification_deadline_seconds
+            ),
+            trend_verification_concurrency=integer(
+                "TREND_VERIFICATION_CONCURRENCY", defaults.trend_verification_concurrency
+            ),
+            trend_pending_queue_capacity=integer(
+                "TREND_PENDING_QUEUE_CAPACITY", defaults.trend_pending_queue_capacity
+            ),
+            trend_telegram_max_alerts_per_minute=integer(
+                "TREND_TELEGRAM_MAX_ALERTS_PER_MINUTE",
+                defaults.trend_telegram_max_alerts_per_minute,
+            ),
         )
         settings.validate()
         return settings
@@ -277,6 +307,10 @@ class Settings:
             "RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE": (
                 self.rapid_telegram_max_alerts_per_minute
             ),
+            "TREND_VERIFICATION_DEADLINE_SECONDS": self.trend_verification_deadline_seconds,
+            "TREND_VERIFICATION_CONCURRENCY": self.trend_verification_concurrency,
+            "TREND_PENDING_QUEUE_CAPACITY": self.trend_pending_queue_capacity,
+            "TREND_TELEGRAM_MAX_ALERTS_PER_MINUTE": self.trend_telegram_max_alerts_per_minute,
         }
         for name, int_value in positive_ints.items():
             if int_value <= 0:
@@ -309,6 +343,27 @@ class Settings:
         for name, (value, upper_bound) in rapid_upper_bounds.items():
             if value > upper_bound:
                 raise ConfigurationError(f"{name} must not exceed {upper_bound}")
+        trend_upper_bounds = {
+            "TREND_VERIFICATION_CONCURRENCY": (self.trend_verification_concurrency, 4),
+            "TREND_PENDING_QUEUE_CAPACITY": (self.trend_pending_queue_capacity, 100),
+            "TREND_TELEGRAM_MAX_ALERTS_PER_MINUTE": (self.trend_telegram_max_alerts_per_minute, 6),
+        }
+        for name, (value, upper_bound) in trend_upper_bounds.items():
+            if value > upper_bound:
+                raise ConfigurationError(f"{name} must not exceed {upper_bound}")
+        if self.trend_alert_enabled:
+            if (
+                not self.trend_calibration_artifact_path
+                or not self.trend_calibration_artifact_sha256
+            ):
+                raise ConfigurationError(
+                    "production trend alerts require a frozen T2 artifact and hash"
+                )
+            digest = self.trend_calibration_artifact_sha256
+            if len(digest) != 64 or any(char not in "0123456789abcdefABCDEF" for char in digest):
+                raise ConfigurationError(
+                    "TREND_CALIBRATION_ARTIFACT_SHA256 must be a SHA-256 hex digest"
+                )
 
         nonnegative_decimals = {
             "MIN_24H_QUOTE_VOLUME": self.min_24h_quote_volume,
