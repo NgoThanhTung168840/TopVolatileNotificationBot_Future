@@ -65,6 +65,39 @@ def test_single_opposite_observation_never_flips(policy: TrendLifecyclePolicy) -
     assert result.phase is TrendPhase.CONFIRMED_UP
 
 
+@pytest.mark.parametrize("direction", [TrendDirection.UP, TrendDirection.DOWN])
+def test_acceleration_requires_exact_consecutive_count_and_resets(
+    policy: TrendLifecyclePolicy, direction: TrendDirection
+) -> None:
+    confirmed = (
+        TrendPhase.CONFIRMED_UP if direction is TrendDirection.UP else TrendPhase.CONFIRMED_DOWN
+    )
+    state = TrendLifecycleState("ABCUSDT", confirmed, direction, evidence_count=3, generation=1)
+    strong = TrendEvidence(direction, 95, 1)
+    state = advance_lifecycle(state, strong, policy)
+    assert state.phase is confirmed and state.acceleration_count == 1
+    state = advance_lifecycle(state, TrendEvidence(direction, 80, 1), policy)
+    assert state.phase is confirmed and state.acceleration_count == 0
+    state = advance_lifecycle(state, strong, policy)
+    assert state.phase is confirmed and state.acceleration_count == 1
+    state = advance_lifecycle(state, strong, policy)
+    assert state.phase is TrendPhase.ACCELERATING
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("evaluation_time_ms", True),
+        ("generation", False),
+        ("policy_hash", "z" * 64),
+    ],
+)
+def test_candidate_rejects_non_strict_identity(field: str, value: object) -> None:
+    valid = candidate("ABCUSDT", 80, 1)
+    with pytest.raises(ValueError, match="invalid trend candidate"):
+        replace(valid, **{field: value})
+
+
 def test_weakening_end_and_rearm_before_opposite_forming(policy: TrendLifecyclePolicy) -> None:
     state = TrendLifecycleState("ABCUSDT", TrendPhase.CONFIRMED_UP, TrendDirection.UP, generation=1)
     down = TrendEvidence(TrendDirection.DOWN, 80, 1)

@@ -20,16 +20,21 @@ class TrendCandidate:
     confirmation_ready: bool = False
 
     def __post_init__(self) -> None:
+        timestamps = (self.evaluation_time_ms, self.final_open_time_ms, self.candle_close_time_ms)
         if (
             not self.symbol.isupper()
             or self.direction is TrendDirection.NEUTRAL
+            or any(isinstance(value, bool) or not isinstance(value, int) for value in timestamps)
             or self.evaluation_time_ms < 0
             or self.final_open_time_ms < 0
             or self.candle_close_time_ms != self.final_open_time_ms + 60_000 - 1
             or self.evaluation_time_ms < self.candle_close_time_ms
+            or isinstance(self.generation, bool)
+            or not isinstance(self.generation, int)
             or self.generation < 0
             or not 0 <= self.score <= 100
             or len(self.policy_hash) != 64
+            or any(character not in "0123456789abcdefABCDEF" for character in self.policy_hash)
         ):
             raise ValueError("invalid trend candidate")
 

@@ -54,6 +54,7 @@ class TrendLifecycleState:
     phase: TrendPhase = TrendPhase.NEUTRAL
     direction: TrendDirection = TrendDirection.NEUTRAL
     evidence_count: int = 0
+    acceleration_count: int = 0
     weakening_count: int = 0
     rearm_count: int = 0
     version: int = 0
@@ -113,6 +114,7 @@ def advance_lifecycle(
                 phase=confirmed,
                 direction=direction,
                 evidence_count=count,
+                acceleration_count=0,
                 alert_sent=False,
                 version=state.version + 1,
             )
@@ -128,24 +130,27 @@ def advance_lifecycle(
                 return replace(
                     state,
                     phase=TrendPhase.WEAKENING,
+                    acceleration_count=0,
                     weakening_count=count,
                     version=state.version + 1,
                 )
-            return replace(state, weakening_count=count, version=state.version + 1)
+            return replace(
+                state, acceleration_count=0, weakening_count=count, version=state.version + 1
+            )
         if evidence.score >= policy.acceleration_threshold:
-            count = state.evidence_count + 1
+            count = state.acceleration_count + 1
             if count >= policy.acceleration_evaluations:
                 return replace(
                     state,
                     phase=TrendPhase.ACCELERATING,
-                    evidence_count=count,
+                    acceleration_count=count,
                     weakening_count=0,
                     version=state.version + 1,
                 )
             return replace(
-                state, evidence_count=count, weakening_count=0, version=state.version + 1
+                state, acceleration_count=count, weakening_count=0, version=state.version + 1
             )
-        return replace(state, weakening_count=0, version=state.version + 1)
+        return replace(state, acceleration_count=0, weakening_count=0, version=state.version + 1)
     if phase is TrendPhase.WEAKENING:
         recovered = (
             evidence.direction is state.direction and evidence.score >= policy.score_threshold
@@ -156,7 +161,13 @@ def advance_lifecycle(
                 if state.direction is TrendDirection.UP
                 else TrendPhase.CONFIRMED_DOWN
             )
-            return replace(state, phase=confirmed, weakening_count=0, version=state.version + 1)
+            return replace(
+                state,
+                phase=confirmed,
+                acceleration_count=0,
+                weakening_count=0,
+                version=state.version + 1,
+            )
         count = state.weakening_count + 1
         if count >= policy.ending_evaluations:
             return replace(
