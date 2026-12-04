@@ -23,7 +23,7 @@ from .rapid_alerting import (
 )
 from .rapid_detection import RapidConfirmationTracker, RapidDetectionEngine, RapidRingBuffers
 from .rapid_queue import RapidPendingQueue
-from .rapid_state import RapidStateStore
+from .rapid_state import RapidStateStore, apply_reset_observation
 from .rapid_verifier import ProductionRapidVerificationSource, RapidRestVerifier
 from .renderer import AlertRedactionContext
 from .scheduler import Scheduler
@@ -229,10 +229,23 @@ def compose_service(
             RapidConfirmationTracker(timeout_ms=settings.rapid_confirmation_timeout_seconds * 1000),
         )
         generation = [0]
+        rapid_state = RapidStateStore()
 
         async def on_frame(frame: RapidFrameResult) -> None:
             for observation in frame.accepted:
                 result = engine.process(observation)
+                if (
+                    result.window is not None
+                    and result.window.evaluation is not None
+                    and abs(result.window.evaluation.return_60s) < Decimal("7")
+                ):
+                    evaluation = result.window.evaluation
+                    apply_reset_observation(
+                        rapid_state,
+                        symbol=observation.symbol,
+                        observed_abs_return=abs(evaluation.return_60s),
+                        now_ms=observation.event_time_ms,
+                    )
                 if result.pending is not None:
                     queue.offer(result.pending)
 
@@ -280,7 +293,7 @@ def compose_service(
             queue=queue,
             verifier=verifier,
             sender=shared_delivery,
-            state=RapidStateStore(),
+            state=rapid_state,
             arbiter=resource_arbiter,
             rate_cap=RapidRateCap(limit=settings.rapid_telegram_max_alerts_per_minute),
             now_ms=now_ms,

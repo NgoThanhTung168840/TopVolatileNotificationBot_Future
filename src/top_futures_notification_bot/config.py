@@ -295,6 +295,20 @@ class Settings:
             raise ConfigurationError("RAPID_WS_ROTATION_SECONDS must be before 24 hours")
         if self.rapid_ws_rotation_jitter_seconds >= self.rapid_ws_rotation_seconds:
             raise ConfigurationError("RAPID_WS_ROTATION_JITTER_SECONDS must be below rotation")
+        rapid_upper_bounds = {
+            "RAPID_MOVE_VERIFICATION_CONCURRENCY": (
+                self.rapid_verification_concurrency,
+                4,
+            ),
+            "RAPID_MOVE_PENDING_QUEUE_CAPACITY": (self.rapid_pending_queue_capacity, 100),
+            "RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE": (
+                self.rapid_telegram_max_alerts_per_minute,
+                6,
+            ),
+        }
+        for name, (value, upper_bound) in rapid_upper_bounds.items():
+            if value > upper_bound:
+                raise ConfigurationError(f"{name} must not exceed {upper_bound}")
 
         nonnegative_decimals = {
             "MIN_24H_QUOTE_VOLUME": self.min_24h_quote_volume,

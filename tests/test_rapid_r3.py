@@ -19,7 +19,12 @@ from top_futures_notification_bot.rapid_detection import (
 )
 from top_futures_notification_bot.rapid_event_parser import RapidPriceObservation
 from top_futures_notification_bot.rapid_queue import RapidPendingQueue
-from top_futures_notification_bot.rapid_state import RapidStateStore
+from top_futures_notification_bot.rapid_state import (
+    RapidStateAction,
+    RapidStateStore,
+    apply_reset_observation,
+    project_alert,
+)
 from top_futures_notification_bot.rapid_verifier import RapidRestVerifier
 from top_futures_notification_bot.service import compose_service
 from top_futures_notification_bot.telegram import DeliveryResult
@@ -32,12 +37,13 @@ def pending(
     *,
     level: RapidLevel = RapidLevel.EXTREME,
     event_time_ms: int = NOW,
+    direction: RapidDirection = RapidDirection.UP,
 ) -> RapidPendingEvent:
     current = RapidPriceObservation(symbol, event_time_ms, Decimal("120"), 1.0)
     reference = RapidPriceObservation(symbol, event_time_ms - 60_000, Decimal("100"), 1.0)
     return RapidPendingEvent(
         symbol,
-        RapidDirection.UP,
+        direction,
         level,
         current,
         reference,
@@ -376,6 +382,86 @@ class RapidR3CoordinatorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RapidR3RendererTests(unittest.TestCase):
+    def test_r3_state_reset_before_after_cooldown_rearms_both_directions(self) -> None:
+        store = RapidStateStore()
+        for direction in (RapidDirection.UP, RapidDirection.DOWN):
+            event = pending(direction=direction)
+            snapshot = store.snapshot()
+            self.assertTrue(
+                store.commit(
+                    project_alert(
+                        snapshot.states,
+                        event,
+                        sent_time_ms=NOW,
+                        cooldown_ms=300_000,
+                        base_version=snapshot.version,
+                    )
+                )
+            )
+        self.assertTrue(
+            apply_reset_observation(
+                store,
+                symbol="BTCUSDT",
+                observed_abs_return=Decimal("6.999"),
+                now_ms=NOW + 1,
+            )
+        )
+        self.assertEqual(len(store.snapshot().states), 2)
+        self.assertTrue(all(item.reset_seen for item in store.snapshot().states.values()))
+        self.assertTrue(
+            apply_reset_observation(
+                store,
+                symbol="BTCUSDT",
+                observed_abs_return=Decimal("6.999"),
+                now_ms=NOW + 300_000,
+            )
+        )
+        self.assertEqual(store.snapshot().states, {})
+        snapshot = store.snapshot()
+        rearmed = project_alert(
+            snapshot.states,
+            pending(),
+            sent_time_ms=NOW + 300_001,
+            cooldown_ms=300_000,
+            base_version=snapshot.version,
+        )
+        self.assertIs(rearmed.action, RapidStateAction.SEND_NEW)
+        self.assertTrue(store.commit(rearmed))
+
+    def test_r3_state_reset_retries_cas_deterministically(self) -> None:
+        class ContendedStore(RapidStateStore):
+            failures = 0
+
+            def commit(self, projection):
+                if self.failures:
+                    self.failures -= 1
+                    return False
+                return super().commit(projection)
+
+        store = ContendedStore()
+        snapshot = store.snapshot()
+        self.assertTrue(
+            store.commit(
+                project_alert(
+                    snapshot.states,
+                    pending(),
+                    sent_time_ms=NOW,
+                    cooldown_ms=300_000,
+                    base_version=snapshot.version,
+                )
+            )
+        )
+        store.failures = 1
+        self.assertTrue(
+            apply_reset_observation(
+                store,
+                symbol="BTCUSDT",
+                observed_abs_return=Decimal("1"),
+                now_ms=NOW + 1,
+            )
+        )
+        self.assertTrue(next(iter(store.snapshot().states.values())).reset_seen)
+
     def test_r3_queue_release_preserves_lease_version_and_depth(self) -> None:
         queue = RapidPendingQueue()
         queue.offer(pending())
@@ -421,6 +507,14 @@ class RapidR3RendererTests(unittest.TestCase):
         ):
             with self.assertRaises(ConfigurationError):
                 Settings.from_env({key: "0"})
+        for key, accepted, rejected in (
+            ("RAPID_MOVE_VERIFICATION_CONCURRENCY", "4", "5"),
+            ("RAPID_MOVE_PENDING_QUEUE_CAPACITY", "100", "101"),
+            ("RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE", "6", "7"),
+        ):
+            Settings.from_env({key: accepted})
+            with self.assertRaises(ConfigurationError):
+                Settings.from_env({key: rejected})
 
     def test_r3_iso_disabled_composition_creates_no_rapid_runtime(self) -> None:
         service = compose_service(Settings())

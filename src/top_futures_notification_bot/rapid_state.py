@@ -126,3 +126,37 @@ class RapidStateStore:
         self._states = MappingProxyType(dict(projection.states))
         self._version += 1
         return True
+
+
+def apply_reset_observation(
+    store: RapidStateStore,
+    *,
+    symbol: str,
+    observed_abs_return: Decimal,
+    now_ms: int,
+    maximum_attempts: int = 4,
+) -> bool:
+    """CAS-project one low-volatility observation across both directional keys."""
+    if maximum_attempts <= 0:
+        raise ValueError("maximum_attempts must be positive")
+    for direction in (RapidDirection.UP, RapidDirection.DOWN):
+        committed = False
+        for _ in range(maximum_attempts):
+            snapshot = store.snapshot()
+            projection = project_reset(
+                snapshot.states,
+                symbol=symbol,
+                direction=direction,
+                observed_abs_return=observed_abs_return,
+                now_ms=now_ms,
+                base_version=snapshot.version,
+            )
+            if dict(projection.states) == dict(snapshot.states):
+                committed = True
+                break
+            if store.commit(projection):
+                committed = True
+                break
+        if not committed:
+            return False
+    return True
