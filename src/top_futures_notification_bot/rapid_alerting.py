@@ -136,8 +136,18 @@ class ResourceArbiter:
                 self._active_rapid -= 1
                 self._condition.notify_all()
 
+    @asynccontextmanager
+    async def background_slot(self) -> AsyncIterator[bool]:
+        """Generic alias used by non-periodic subsystems such as trend verification."""
+        async with self.rapid_slot() as allowed:
+            yield allowed
+
     @property
     def active_rapid(self) -> int:
+        return self._active_rapid
+
+    @property
+    def active_background(self) -> int:
         return self._active_rapid
 
 

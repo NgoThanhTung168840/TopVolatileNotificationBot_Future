@@ -72,13 +72,13 @@ Với cửa sổ `Wn`, `n ∈ {5,10,15}`, đặt `C_i`, `H_i`, `L_i`, `Q_i`, `N_
 - `beta_n = sum((x_i-x_bar)*(y_i-y_bar)) / sum((x_i-x_bar)^2)`.
 - `fitted_i = alpha + beta_n*x_i`.
 - `R2_n = 1 - SSE/SST`; nếu `SST=0` thì `R2=0`, không NaN.
-- `projected_move_n = abs(exp(beta_n*(n-1))-1)`.
+- `projected_move_n = exp(abs(beta_n)*(n-1))-1`, triển khai bằng `expm1(abs(beta_n)*(n-1))` để magnitude đối xứng tuyệt đối khi đảo dấu log-return.
 
 ### 4.3. Robust volatility baseline
 
 - Dùng 59 close-to-close log returns tạo từ đúng 60 baseline candles ngay trước W15; không gồm bất kỳ candle evaluation nào. Quy tắc này giữ warm-up đã duyệt là 75 candles (`60 baseline + 15 evaluation`).
 - `sigma_1m = 1.4826 * median(abs(r_j - median(r)))`.
-- Floor bằng `max(sigma_1m, tick_size/C_0)` để tránh chia 0; `tick_size` lấy từ `PRICE_FILTER.tickSize` của exchangeInfo snapshot cùng universe version.
+- Với từng `Wn`, floor riêng bằng `max(raw_sigma_1m, tick_size/C_0(Wn))`; không dùng chung `C_0` của W15 cho W5/W10. `tick_size` lấy từ `PRICE_FILTER.tickSize` của exchangeInfo snapshot cùng universe version.
 - `slope_strength_n = projected_move_n / (sigma_1m*sqrt(n-1))`.
 - `return_vol_strength_n = abs(net_log_return_n) / (sigma_1m*sqrt(n-1))`.
 

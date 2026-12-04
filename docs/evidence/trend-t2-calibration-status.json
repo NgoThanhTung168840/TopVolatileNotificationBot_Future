@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "engine": "trend-calibration-t2",
+  "production_decision": "NO_GO",
+  "threshold": null,
+  "bucket_boundaries": null,
+  "veto_cutoffs": null,
+  "reason": "MISSING_CAUSAL_EXECUTION_SNAPSHOTS",
+  "raw_evidence_committed": false,
+  "holdout_used_for_tuning": false,
+  "continuous_corpus_used_for_tuning": false
+}

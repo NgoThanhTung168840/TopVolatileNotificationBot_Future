@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 
 from .admin import AdminRecovery
 from .binance_http import BinanceHttpClient, HttpxTransport, IpBanCircuit
-from .config import Settings
+from .config import ConfigurationError, Settings
 from .logging_utils import add_rotating_file_handler, configure_logging
 from .orchestration import AdminPort, BatchOrchestrator, DeliveryPort, PipelinePort
 from .pipeline_adapter import ConcretePipelineAdapter, PipelinePolicy, ProductionPipelineSources
@@ -41,6 +42,7 @@ class Service:
     telegram_senders: tuple[TelegramSender, ...] = ()
     rapid_ws: Any | None = None
     rapid_coordinator: RapidCoordinator | None = None
+    trend_runtime: Any | None = None
 
     async def _close_once(self) -> None:
         if not self._closed:
@@ -59,14 +61,18 @@ class Service:
                 await self.rapid_coordinator.start()
             if self.rapid_ws is not None:
                 await self.rapid_ws.start()
+            if self.trend_runtime is not None:
+                await self.trend_runtime.start()
             await self.scheduler.serve()
         finally:
             await self._shutdown_rapid(10)
+            await self._shutdown_trend(10)
             await self._close_once()
 
     async def shutdown(self, *, timeout_seconds: float) -> None:
         await self.scheduler.shutdown(timeout_seconds=timeout_seconds)
         await self._shutdown_rapid(timeout_seconds)
+        await self._shutdown_trend(timeout_seconds)
         await self._close_once()
 
     async def _shutdown_rapid(self, timeout_seconds: float) -> None:
@@ -74,6 +80,10 @@ class Service:
             await self.rapid_ws.shutdown(timeout_seconds)
         if self.rapid_coordinator is not None:
             await self.rapid_coordinator.shutdown(timeout_seconds)
+
+    async def _shutdown_trend(self, timeout_seconds: float) -> None:
+        if self.trend_runtime is not None:
+            await self.trend_runtime.shutdown(timeout_seconds)
 
 
 def compose_service(
@@ -83,7 +93,19 @@ def compose_service(
     admin: AdminPort | None = None,
     log_path: Path | None = None,
     now_ms: Any = lambda: int(time.time() * 1000),
+    trend_runtime_factory: Callable[[ResourceArbiter], Any] | None = None,
 ) -> Service:
+    trend_requested = settings.trend_alert_enabled or settings.trend_shadow_enabled
+    if settings.trend_alert_enabled:
+        raise ConfigurationError(
+            "production trend composition is unavailable until T2 serializes an approved scorer"
+        )
+    if trend_requested and trend_runtime_factory is None:
+        raise ConfigurationError(
+            "trend runtime requires an explicitly composed frozen T2 evaluator; current T2 is NO_GO"
+        )
+    if not trend_requested and trend_runtime_factory is not None:
+        raise ConfigurationError("injected trend runtime requires an explicit trend mode")
     secrets = (
         settings.telegram_bot_token or "",
         settings.telegram_chat_id or "",
@@ -178,6 +200,19 @@ def compose_service(
         rapid_concurrency=settings.rapid_verification_concurrency,
         rapid_budget_allowed=rapid_headroom,
     )
+    trend_runtime = (
+        trend_runtime_factory(resource_arbiter) if trend_runtime_factory is not None else None
+    )
+    if trend_runtime is not None:
+        try:
+            trend_runtime.validate_composition(
+                alert_enabled=settings.trend_alert_enabled,
+                shadow_enabled=settings.trend_shadow_enabled,
+                policy_hash=settings.trend_calibration_artifact_sha256,
+                arbiter=resource_arbiter,
+            )
+        except (AttributeError, ValueError) as exc:
+            raise ConfigurationError(f"invalid trend runtime composition: {exc}") from exc
     sources = ProductionPipelineSources(
         client=client,
         governor=governor,
@@ -304,6 +339,7 @@ def compose_service(
         telegram_senders=tuple(telegram_senders),
         rapid_ws=rapid_ws,
         rapid_coordinator=rapid_coordinator,
+        trend_runtime=trend_runtime,
     )
 
 
