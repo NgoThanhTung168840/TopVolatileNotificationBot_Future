@@ -1,7 +1,7 @@
 {
   "schema_version": "trend-t5-evidence-v1",
-  "commit_sha": null,
-  "config_fingerprint": null,
+  "commit_sha": "0000000000000000000000000000000000000000",
+  "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
   "production_decision": "NO_GO",
   "gates": [
     {"id": "G1_REPOSITORY", "status": "BLOCKED", "artifact_sha256": null, "reviewer": null, "notes": "T1-T4 infrastructure integrated, but T2 has no approved serialized frozen scorer and T4 production composition remains unavailable."},

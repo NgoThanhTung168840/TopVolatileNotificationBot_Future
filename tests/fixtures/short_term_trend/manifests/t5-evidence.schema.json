@@ -7,11 +7,20 @@
   "required": ["schema_version", "commit_sha", "production_decision", "gates"],
   "properties": {
     "schema_version": {"const": "trend-t5-evidence-v1"},
-    "commit_sha": {"type": ["string", "null"], "pattern": "^[a-f0-9]{40}$"},
-    "config_fingerprint": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+    "commit_sha": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+    "config_fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "production_decision": {"enum": ["NO_GO", "GO"]},
     "gates": {
-      "type": "array", "minItems": 7, "maxItems": 7,
+      "type": "array", "minItems": 7, "maxItems": 7, "uniqueItems": true,
+      "prefixItems": [
+        {"properties": {"id": {"const": "G1_REPOSITORY"}}},
+        {"properties": {"id": {"const": "G2_SHADOW_24H"}}},
+        {"properties": {"id": {"const": "G3_LIVE_RECONCILIATION"}}},
+        {"properties": {"id": {"const": "G4_TELEGRAM_CANARY"}}},
+        {"properties": {"id": {"const": "G5_FAULT_ROLLBACK"}}},
+        {"properties": {"id": {"const": "G6_PILOT_3_7D"}}},
+        {"properties": {"id": {"const": "G7_OWNER_APPROVAL"}}}
+      ],
       "items": {
         "type": "object", "additionalProperties": false,
         "required": ["id", "status", "artifact_sha256", "reviewer", "notes"],

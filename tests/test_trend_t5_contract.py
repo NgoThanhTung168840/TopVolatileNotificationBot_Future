@@ -13,8 +13,8 @@ def test_t5_template_is_fail_closed_and_has_all_unique_gates() -> None:
     payload = json.loads(TEMPLATE.read_text(encoding="utf-8"))
     assert payload["schema_version"] == "trend-t5-evidence-v1"
     assert payload["production_decision"] == "NO_GO"
-    assert payload["commit_sha"] is None
-    assert payload["config_fingerprint"] is None
+    assert payload["commit_sha"] == "0" * 40
+    assert payload["config_fingerprint"] == "0" * 64
     gates = payload["gates"]
     assert len(gates) == 7
     assert len({gate["id"] for gate in gates}) == 7
@@ -27,6 +27,18 @@ def test_t5_schema_statuses_do_not_treat_blocked_as_pass() -> None:
     gate = schema["properties"]["gates"]["items"]["properties"]
     assert gate["status"]["enum"] == ["NOT_RUN", "RUNNING", "PASS", "FAIL", "BLOCKED"]
     assert schema["properties"]["production_decision"]["enum"] == ["NO_GO", "GO"]
+    assert schema["properties"]["commit_sha"]["type"] == "string"
+    assert schema["properties"]["config_fingerprint"]["type"] == "string"
+    ordered = schema["properties"]["gates"]["prefixItems"]
+    assert [item["properties"]["id"]["const"] for item in ordered] == [
+        "G1_REPOSITORY",
+        "G2_SHADOW_24H",
+        "G3_LIVE_RECONCILIATION",
+        "G4_TELEGRAM_CANARY",
+        "G5_FAULT_ROLLBACK",
+        "G6_PILOT_3_7D",
+        "G7_OWNER_APPROVAL",
+    ]
 
 
 def test_t5_runbook_requires_real_time_and_keeps_features_disabled() -> None:

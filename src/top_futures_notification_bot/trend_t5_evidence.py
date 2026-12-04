@@ -178,10 +178,21 @@ def canonical_sha256(value: Mapping[str, Any]) -> str:
 
 
 def summarize_shadow(rows: Iterable[Mapping[str, object]]) -> dict[str, object]:
-    """Aggregate bounded counters without retaining symbol/candle payloads."""
-    parsed = [ShadowSummary.from_mapping(row) for row in rows]
+    """Aggregate continuous, ordered run segments without double counting."""
+    raw_rows = list(rows)
+    parsed = [ShadowSummary.from_mapping(row) for row in raw_rows]
     if not parsed:
         raise ValueError("at least one shadow summary is required")
+    identities: set[str] = set()
+    previous_end: datetime | None = None
+    for raw, item in zip(raw_rows, parsed, strict=True):
+        identity = raw.get("segment_id")
+        if not isinstance(identity, str) or not identity.strip() or identity in identities:
+            raise ValueError("shadow segment_id must be unique and non-empty")
+        identities.add(identity)
+        if previous_end is not None and item.started_at_utc != previous_end:
+            raise ValueError("shadow segments must be ordered, continuous, and non-overlapping")
+        previous_end = item.ended_at_utc
     return {
         "started_at_utc": min(item.started_at_utc for item in parsed).isoformat(),
         "ended_at_utc": max(item.ended_at_utc for item in parsed).isoformat(),
@@ -198,11 +209,40 @@ def summarize_shadow(rows: Iterable[Mapping[str, object]]) -> dict[str, object]:
     }
 
 
+def _dependencies_ready(
+    dependencies: Mapping[str, object], *, commit_sha: str, config_fingerprint: str
+) -> bool:
+    t2 = dependencies.get("t2")
+    t4 = dependencies.get("t4")
+    if not isinstance(t2, Mapping) or not isinstance(t4, Mapping):
+        return False
+    scorer_hash = t2.get("serialized_scorer_sha256")
+    return (
+        t2.get("schema_version") == "trend-t2-production-artifact-v1"
+        and t2.get("production_decision") == "GO"
+        and t2.get("verified") is True
+        and isinstance(scorer_hash, str)
+        and _SHA64.fullmatch(scorer_hash) is not None
+        and t2.get("has_frozen_cdf") is True
+        and t2.get("has_bucket_boundaries") is True
+        and t2.get("has_veto_execution_policy") is True
+        and t4.get("schema_version") == "trend-t4-production-readiness-v1"
+        and t4.get("production_decision") == "GO"
+        and t4.get("verified") is True
+        and t4.get("commit_sha") == commit_sha
+        and t4.get("config_fingerprint") == config_fingerprint
+        and t4.get("serialized_scorer_sha256") == scorer_hash
+        and t4.get("websocket_composed") is True
+        and t4.get("periodic_shared_arbiter") is True
+    )
+
+
 def evaluate_gates(
     *,
     commit_sha: str,
     config_fingerprint: str,
     repository: Mapping[str, object],
+    dependencies: Mapping[str, object],
     shadow: Mapping[str, object] | None,
     reconciliation: Mapping[str, object] | None,
     telegram: Mapping[str, object] | None,
@@ -230,23 +270,39 @@ def evaluate_gates(
         )
 
     repo = GateObservation.from_mapping(repository)
-    if repo.status == "PASS" and not bool(repository.get("production_disabled")):
+    dependency_ok = _dependencies_ready(
+        dependencies,
+        commit_sha=commit_sha,
+        config_fingerprint=config_fingerprint,
+    )
+    if repo.status == "PASS" and (
+        not bool(repository.get("production_disabled")) or not dependency_ok
+    ):
         repo = GateObservation(
-            "FAIL", repo.artifact_sha256, repo.reviewer, "Production flags not disabled."
+            "BLOCKED",
+            repo.artifact_sha256,
+            repo.reviewer,
+            "Production disabled/dependency readiness contract not met.",
         )
     add(GATE_IDS[0], repo)
 
     if shadow is None:
         add(GATE_IDS[1], GateObservation("NOT_RUN", None, None, "No live shadow evidence."))
     else:
-        shadow_summary = ShadowSummary.from_mapping(shadow)
+        raw_segments = shadow.get("segments")
+        if not isinstance(raw_segments, list) or not all(
+            isinstance(item, Mapping) for item in raw_segments
+        ):
+            raise ValueError("shadow segments must be an array of objects")
+        aggregate = summarize_shadow(raw_segments)
         supplied = GateObservation.from_mapping(shadow)
         eligible = (
             supplied.status == "PASS"
-            and shadow_summary.live_wall_clock
-            and shadow_summary.duration_hours >= 24
-            and shadow_summary.symbol_count >= 20
-            and shadow_summary.periodic_differences == 0
+            and aggregate["live_wall_clock"] is True
+            and _finite(aggregate["duration_hours"], "duration_hours") >= 24
+            and _strict_int(aggregate["symbol_count"], "symbol_count") >= 20
+            and aggregate["periodic_differences"] == 0
+            and aggregate["dropped_frames"] == 0
         )
         add(
             GATE_IDS[1],
@@ -286,15 +342,72 @@ def evaluate_gates(
         )
         add(GATE_IDS[2], status)
 
-    for index, raw, missing_note in (
-        (3, telegram, "Test-chat token and explicit approval not supplied."),
-        (4, fault, "Fault and rollback drills not run."),
-    ):
+    if telegram is None:
         add(
-            GATE_IDS[index],
-            GateObservation.from_mapping(raw)
-            if raw
-            else GateObservation("BLOCKED" if index == 3 else "NOT_RUN", None, None, missing_note),
+            GATE_IDS[3],
+            GateObservation("BLOCKED", None, None, "Test-chat token and approval not supplied."),
+        )
+    else:
+        supplied = GateObservation.from_mapping(telegram)
+        required = (
+            "explicit_approval",
+            "test_chat_only",
+            "escaping_passed",
+            "length_passed",
+            "timestamp_passed",
+            "rate_retry_passed",
+            "ambiguous_no_commit_passed",
+            "success_commit_passed",
+            "no_secrets_recorded",
+        )
+        eligible = supplied.status == "PASS" and all(telegram.get(key) is True for key in required)
+        add(
+            GATE_IDS[3],
+            supplied
+            if eligible
+            else GateObservation(
+                "FAIL", supplied.artifact_sha256, supplied.reviewer, "Canary cases incomplete."
+            ),
+        )
+
+    if fault is None:
+        add(GATE_IDS[4], GateObservation("NOT_RUN", None, None, "Fault drills not run."))
+    else:
+        supplied = GateObservation.from_mapping(fault)
+        expected_drills = {
+            "WS_DISCONNECT",
+            "WS_STALE",
+            "WS_ROTATION",
+            "REST_TIMEOUT",
+            "REST_429",
+            "REST_418",
+            "TG_TIMEOUT",
+            "TG_429",
+            "TG_AMBIGUOUS",
+            "RESTART_FORMING",
+            "RESTART_CONFIRMED",
+            "RESTART_WEAKENING",
+            "TOKEN_ROTATION",
+            "EMERGENCY_DISABLE",
+        }
+        drills = fault.get("passed_drills")
+        eligible = (
+            supplied.status == "PASS"
+            and isinstance(drills, list)
+            and all(isinstance(item, str) for item in drills)
+            and len(drills) == len(set(drills))
+            and set(drills) == expected_drills
+            and fault.get("periodic_differences") == 0
+            and fault.get("rollback_verified") is True
+            and fault.get("no_orphan_tasks") is True
+        )
+        add(
+            GATE_IDS[4],
+            supplied
+            if eligible
+            else GateObservation(
+                "FAIL", supplied.artifact_sha256, supplied.reviewer, "Fault matrix incomplete."
+            ),
         )
 
     prerequisites = all(gate["status"] == "PASS" for gate in gates[:5])
@@ -305,9 +418,28 @@ def evaluate_gates(
         )
     else:
         supplied = GateObservation.from_mapping(pilot)
-        days = _finite(pilot.get("live_duration_days"), "live_duration_days")
-        live = pilot.get("live_wall_clock") is True
-        eligible = prerequisites and supplied.status == "PASS" and live and 3 <= days <= 7
+        raw_segments = pilot.get("segments")
+        if not isinstance(raw_segments, list) or not all(
+            isinstance(item, Mapping) for item in raw_segments
+        ):
+            raise ValueError("pilot segments must be an array of objects")
+        aggregate = summarize_shadow(raw_segments)
+        days = _finite(aggregate["duration_hours"], "duration_hours") / 24
+        eligible = (
+            prerequisites
+            and supplied.status == "PASS"
+            and aggregate["live_wall_clock"] is True
+            and 3 <= days <= 7
+            and aggregate["periodic_differences"] == 0
+            and aggregate["dropped_frames"] == 0
+            and _strict_int(pilot.get("reviewed_alerts"), "reviewed_alerts") >= 30
+            and _strict_int(pilot.get("duplicates"), "duplicates") == 0
+            and _strict_int(pilot.get("delivery_failures"), "delivery_failures") == 0
+            and _strict_int(pilot.get("slo_breaches"), "slo_breaches") == 0
+            and _strict_int(pilot.get("resource_isolation_failures"), "resource_isolation_failures")
+            == 0
+            and _finite(pilot.get("threshold_drift_percent"), "threshold_drift_percent") == 0
+        )
         add(
             GATE_IDS[5],
             supplied

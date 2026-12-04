@@ -115,6 +115,23 @@ Các giới hạn được kiểm tra tự động: shadow thật >=24 giờ và
 bằng 0; reconciliation >=30 mẫu có UP/DOWN/rejected spike-chop và dual review đầy đủ; pilot
 thật từ 3 đến 7 ngày; G1-G5 phải PASS trước pilot và G1-G6 phải PASS trước owner approval.
 
+Shadow và pilot phải cung cấp các segment có ID duy nhất, theo thứ tự và liền nhau chính xác;
+gap, overlap hoặc lặp ID bị từ chối. G4 phải có kết quả typed cho escaping/length/timestamp,
+rate-retry, ambiguous-no-commit và success-commit. G5 phải đủ toàn bộ ma trận WS, REST,
+Telegram, restart, token rotation và emergency disable. Pilot còn yêu cầu không duplicate,
+delivery failure, SLO breach, resource-isolation failure, periodic difference hoặc threshold
+drift và tối thiểu 30 alert được review.
+
+G1 chỉ có thể PASS khi dependency evidence xác nhận T2 có serialized frozen scorer đầy đủ
+(CDF, bucket, veto/execution policy) và T4 production readiness cùng commit, config fingerprint
+và scorer hash. Một lifecycle-only artifact hoặc map do operator tự khai không đủ điều kiện.
+
+Lệnh kiểm thử độc lập từ repository root (đã cấu hình `pythonpath = ["src"]`):
+
+```powershell
+python -m pytest tests/test_trend_t5_contract.py tests/test_trend_t5_evidence.py
+```
+
 Trong trạng thái repository hiện tại, T2 thiếu frozen production scorer và T4 ghi rõ
 production unavailable. Vì vậy operator phải để G1/T2-T4 dependency là `NO_GO` hoặc
 `BLOCKED`; không được tự điền `PASS` từ fixture test.
