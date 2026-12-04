@@ -13,8 +13,18 @@ from .admin import AdminRecovery
 from .binance_http import BinanceHttpClient, HttpxTransport, IpBanCircuit
 from .config import Settings
 from .logging_utils import add_rotating_file_handler, configure_logging
-from .orchestration import AdminPort, BatchOrchestrator, DeliveryPort
+from .orchestration import AdminPort, BatchOrchestrator, DeliveryPort, PipelinePort
 from .pipeline_adapter import ConcretePipelineAdapter, PipelinePolicy, ProductionPipelineSources
+from .rapid_alerting import (
+    RapidCoordinator,
+    RapidRateCap,
+    ResourceArbiter,
+    SerializedSender,
+)
+from .rapid_detection import RapidConfirmationTracker, RapidDetectionEngine, RapidRingBuffers
+from .rapid_queue import RapidPendingQueue
+from .rapid_state import RapidStateStore, apply_reset_observation
+from .rapid_verifier import ProductionRapidVerificationSource, RapidRestVerifier
 from .renderer import AlertRedactionContext
 from .scheduler import Scheduler
 from .state import ReportState
@@ -29,6 +39,8 @@ class Service:
     client: BinanceHttpClient
     _closed: bool = False
     telegram_senders: tuple[TelegramSender, ...] = ()
+    rapid_ws: Any | None = None
+    rapid_coordinator: RapidCoordinator | None = None
 
     async def _close_once(self) -> None:
         if not self._closed:
@@ -43,13 +55,25 @@ class Service:
 
     async def run(self) -> None:
         try:
+            if self.rapid_coordinator is not None:
+                await self.rapid_coordinator.start()
+            if self.rapid_ws is not None:
+                await self.rapid_ws.start()
             await self.scheduler.serve()
         finally:
+            await self._shutdown_rapid(10)
             await self._close_once()
 
     async def shutdown(self, *, timeout_seconds: float) -> None:
         await self.scheduler.shutdown(timeout_seconds=timeout_seconds)
+        await self._shutdown_rapid(timeout_seconds)
         await self._close_once()
+
+    async def _shutdown_rapid(self, timeout_seconds: float) -> None:
+        if self.rapid_ws is not None:
+            await self.rapid_ws.shutdown(timeout_seconds)
+        if self.rapid_coordinator is not None:
+            await self.rapid_coordinator.shutdown(timeout_seconds)
 
 
 def compose_service(
@@ -96,6 +120,8 @@ def compose_service(
         request_timeout_seconds=float(settings.request_timeout_seconds),
     )
     telegram_senders: list[TelegramSender] = []
+    shared_delivery: DeliveryPort | None = None
+    rapid_admin = None
     if settings.telegram_enabled and delivery is None:
         assert settings.telegram_bot_token is not None
         assert settings.telegram_chat_id is not None
@@ -129,9 +155,28 @@ def compose_service(
                     settings.telegram_admin_chat_id,
                 ),
             )
+            rapid_admin = _RapidAdminAdapter(admin)
             telegram_senders.append(admin_sender)
+    if admin is not None and rapid_admin is None:
+        rapid_admin = _RapidAdminAdapter(admin)
+    if delivery is not None:
+        shared_delivery = SerializedSender(delivery)
+        delivery = shared_delivery
     cache = ExchangeInfoCache(
         ttl_seconds=settings.exchange_info_ttl_seconds, monotonic=time.monotonic
+    )
+    rapid_universe: set[str] = set()
+
+    def update_rapid_universe(symbols: frozenset[str]) -> None:
+        rapid_universe.clear()
+        rapid_universe.update(symbols)
+
+    async def rapid_headroom() -> bool:
+        return bool((await governor.snapshot()).remaining >= 15)
+
+    resource_arbiter = ResourceArbiter(
+        rapid_concurrency=settings.rapid_verification_concurrency,
+        rapid_budget_allowed=rapid_headroom,
     )
     sources = ProductionPipelineSources(
         client=client,
@@ -139,6 +184,7 @@ def compose_service(
         exchange_cache=cache,
         settings=settings,
         now_ms=now_ms,
+        on_universe=update_rapid_universe,
     )
     pipeline = ConcretePipelineAdapter(
         sources=sources,
@@ -150,8 +196,9 @@ def compose_service(
             minimum_kline_coverage=Decimal("0.90"),
         ),
     )
+    arbitrated_pipeline = _ArbitratedPipeline(pipeline, resource_arbiter)
     orchestrator = BatchOrchestrator(
-        pipeline=pipeline,
+        pipeline=arbitrated_pipeline,
         delivery=delivery,
         admin=admin,
         state=ReportState(),
@@ -166,4 +213,123 @@ def compose_service(
         batch_timeout_seconds=float(settings.batch_timeout_seconds),
         now_ms=now_ms,
     )
-    return Service(scheduler, client, telegram_senders=tuple(telegram_senders))
+    rapid_ws = None
+    rapid_coordinator = None
+    if settings.rapid_move_enabled:
+        from .rapid_event_parser import RapidFrameResult
+        from .rapid_ws_client import RapidWsClient, RapidWsSubsystem, WebsocketsConnector
+
+        queue = RapidPendingQueue(settings.rapid_pending_queue_capacity)
+        engine = RapidDetectionEngine(
+            RapidRingBuffers(
+                item_cap=settings.rapid_ring_item_cap,
+                now_ms=now_ms,
+                future_tolerance_ms=settings.rapid_ws_future_tolerance_seconds * 1000,
+            ),
+            RapidConfirmationTracker(timeout_ms=settings.rapid_confirmation_timeout_seconds * 1000),
+        )
+        generation = [0]
+        rapid_state = RapidStateStore()
+
+        async def on_frame(frame: RapidFrameResult) -> None:
+            for observation in frame.accepted:
+                result = engine.process(observation)
+                if result.window is not None and result.window.evaluation is not None:
+                    evaluation = result.window.evaluation
+                    apply_reset_observation(
+                        rapid_state,
+                        symbol=observation.symbol,
+                        observed_abs_return=abs(evaluation.return_60s),
+                        now_ms=now_ms(),
+                    )
+                if result.pending is not None:
+                    queue.offer(result.pending)
+
+        def reset_generation(value: int) -> None:
+            generation[0] = value
+            engine.reset_generation()
+            queue.invalidate_all()
+
+        ws_client = RapidWsClient(
+            connector=WebsocketsConnector(),
+            url=settings.rapid_move_ws_url,
+            universe=lambda: frozenset(rapid_universe),
+            on_frame=on_frame,
+            on_generation_reset=reset_generation,
+            now_ms=now_ms,
+            stale_seconds=settings.rapid_ws_stale_seconds,
+            reconnect_min_seconds=float(settings.rapid_ws_reconnect_min_seconds),
+            reconnect_max_seconds=float(settings.rapid_ws_reconnect_max_seconds),
+            reconnect_jitter=float(settings.rapid_ws_reconnect_jitter),
+            rotation_seconds=settings.rapid_ws_rotation_seconds,
+            rotation_jitter_seconds=settings.rapid_ws_rotation_jitter_seconds,
+            future_tolerance_ms=settings.rapid_ws_future_tolerance_seconds * 1000,
+            invalid_storm_threshold=settings.rapid_ws_invalid_storm_threshold,
+            invalid_storm_window_seconds=settings.rapid_ws_invalid_storm_window_seconds,
+        )
+        rapid_ws = RapidWsSubsystem(True, ws_client)
+        if shared_delivery is None:
+            # Dry-run uses a sender that is unreachable by policy and owns no resource.
+            shared_delivery = _DryRunDelivery()
+        verifier = RapidRestVerifier(
+            source=ProductionRapidVerificationSource(
+                client,
+                deadline_seconds=settings.rapid_verification_deadline_seconds,
+            ),
+            universe=lambda: frozenset(rapid_universe),
+            now_ms=now_ms,
+            deadline_seconds=settings.rapid_verification_deadline_seconds,
+            minimum_top_book_notional=settings.rapid_min_top_book_notional,
+            maximum_last_mark_deviation_percent=(settings.rapid_max_last_mark_deviation_percent),
+            current_generation=lambda: generation[0],
+        )
+        rapid_coordinator = RapidCoordinator(
+            enabled=True,
+            dry_run=settings.dry_run or not settings.telegram_enabled,
+            queue=queue,
+            verifier=verifier,
+            sender=shared_delivery,
+            state=rapid_state,
+            arbiter=resource_arbiter,
+            rate_cap=RapidRateCap(limit=settings.rapid_telegram_max_alerts_per_minute),
+            now_ms=now_ms,
+            generation=lambda: generation[0],
+            admin=rapid_admin,
+            worker_count=settings.rapid_verification_concurrency,
+            event_deadline_seconds=settings.rapid_verification_deadline_seconds,
+        )
+    return Service(
+        scheduler,
+        client,
+        telegram_senders=tuple(telegram_senders),
+        rapid_ws=rapid_ws,
+        rapid_coordinator=rapid_coordinator,
+    )
+
+
+class _DryRunDelivery:
+    async def send(self, parts: tuple[str, ...], *, deadline: Any) -> Any:
+        raise RuntimeError("dry-run delivery must never be called")
+
+
+class _RapidAdminAdapter:
+    def __init__(self, admin: AdminPort) -> None:
+        self._admin = admin
+
+    async def notify(self, code: Any, detail: str) -> None:
+        await self._admin.alert(code=str(code), detail=detail)
+
+    async def recovered(self, previous: Any) -> None:
+        await self._admin.alert(
+            code="RAPID_RECOVERED",
+            detail=f"rapid pipeline recovered after {previous}",
+        )
+
+
+class _ArbitratedPipeline:
+    def __init__(self, pipeline: PipelinePort, arbiter: ResourceArbiter) -> None:
+        self._pipeline, self._arbiter = pipeline, arbiter
+
+    async def build(self, *, as_of_ms: int, deadline: Any) -> Any:
+        async with self._arbiter.periodic_slot():
+            return await self._pipeline.build(as_of_ms=as_of_ms, deadline=deadline)

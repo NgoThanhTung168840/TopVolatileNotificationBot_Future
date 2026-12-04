@@ -100,6 +100,11 @@ class Settings:
     rapid_ring_item_cap: int = 120
     rapid_confirmation_timeout_seconds: int = 10
     rapid_verification_deadline_seconds: int = 8
+    rapid_max_last_mark_deviation_percent: Decimal = Decimal("2")
+    rapid_min_top_book_notional: Decimal = Decimal("10000")
+    rapid_verification_concurrency: int = 4
+    rapid_pending_queue_capacity: int = 100
+    rapid_telegram_max_alerts_per_minute: int = 6
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
@@ -211,6 +216,26 @@ class Settings:
                 "RAPID_VERIFICATION_DEADLINE_SECONDS",
                 defaults.rapid_verification_deadline_seconds,
             ),
+            rapid_max_last_mark_deviation_percent=decimal(
+                "RAPID_MOVE_MAX_LAST_MARK_DEVIATION_PERCENT",
+                defaults.rapid_max_last_mark_deviation_percent,
+            ),
+            rapid_min_top_book_notional=decimal(
+                "RAPID_MOVE_MIN_TOP_BOOK_NOTIONAL",
+                defaults.rapid_min_top_book_notional,
+            ),
+            rapid_verification_concurrency=integer(
+                "RAPID_MOVE_VERIFICATION_CONCURRENCY",
+                defaults.rapid_verification_concurrency,
+            ),
+            rapid_pending_queue_capacity=integer(
+                "RAPID_MOVE_PENDING_QUEUE_CAPACITY",
+                defaults.rapid_pending_queue_capacity,
+            ),
+            rapid_telegram_max_alerts_per_minute=integer(
+                "RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE",
+                defaults.rapid_telegram_max_alerts_per_minute,
+            ),
         )
         settings.validate()
         return settings
@@ -247,6 +272,11 @@ class Settings:
             "RAPID_RING_ITEM_CAP": self.rapid_ring_item_cap,
             "RAPID_CONFIRMATION_TIMEOUT_SECONDS": self.rapid_confirmation_timeout_seconds,
             "RAPID_VERIFICATION_DEADLINE_SECONDS": self.rapid_verification_deadline_seconds,
+            "RAPID_MOVE_VERIFICATION_CONCURRENCY": self.rapid_verification_concurrency,
+            "RAPID_MOVE_PENDING_QUEUE_CAPACITY": self.rapid_pending_queue_capacity,
+            "RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE": (
+                self.rapid_telegram_max_alerts_per_minute
+            ),
         }
         for name, int_value in positive_ints.items():
             if int_value <= 0:
@@ -265,6 +295,20 @@ class Settings:
             raise ConfigurationError("RAPID_WS_ROTATION_SECONDS must be before 24 hours")
         if self.rapid_ws_rotation_jitter_seconds >= self.rapid_ws_rotation_seconds:
             raise ConfigurationError("RAPID_WS_ROTATION_JITTER_SECONDS must be below rotation")
+        rapid_upper_bounds = {
+            "RAPID_MOVE_VERIFICATION_CONCURRENCY": (
+                self.rapid_verification_concurrency,
+                4,
+            ),
+            "RAPID_MOVE_PENDING_QUEUE_CAPACITY": (self.rapid_pending_queue_capacity, 100),
+            "RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE": (
+                self.rapid_telegram_max_alerts_per_minute,
+                6,
+            ),
+        }
+        for name, (value, upper_bound) in rapid_upper_bounds.items():
+            if value > upper_bound:
+                raise ConfigurationError(f"{name} must not exceed {upper_bound}")
 
         nonnegative_decimals = {
             "MIN_24H_QUOTE_VOLUME": self.min_24h_quote_volume,
@@ -272,6 +316,10 @@ class Settings:
             "MAX_SPREAD_BPS": self.max_spread_bps,
             "MIN_TOP_BOOK_NOTIONAL": self.min_top_book_notional,
             "MIN_OPPORTUNITY_SCORE": self.min_opportunity_score,
+            "RAPID_MOVE_MAX_LAST_MARK_DEVIATION_PERCENT": (
+                self.rapid_max_last_mark_deviation_percent
+            ),
+            "RAPID_MOVE_MIN_TOP_BOOK_NOTIONAL": self.rapid_min_top_book_notional,
         }
         for name, decimal_value in nonnegative_decimals.items():
             if decimal_value < 0 or not decimal_value.is_finite():
