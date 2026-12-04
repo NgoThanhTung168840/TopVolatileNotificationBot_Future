@@ -1,0 +1,90 @@
+{
+  "schema_version": "short-term-trend-owner-reference-v1",
+  "created_utc": "2026-12-04T00:00:00Z",
+  "timezone": "Asia/Bangkok",
+  "source": "https://fapi.binance.com/fapi/v1/klines",
+  "interval": "1m",
+  "purpose": "Owner reference set; excluded from calibration, validation and holdout metrics",
+  "samples": [
+    {
+      "sample_id": "OWNER-FIGHT-UP-01",
+      "symbol": "FIGHTUSDT",
+      "label": "UP",
+      "local_interval": "2026-11-29T23:00:00+07:00/2026-11-30T00:15:00+07:00",
+      "utc_interval": "2026-11-29T16:00:00Z/2026-11-29T17:15:00Z",
+      "start_time_ms": 1795968000000,
+      "fetch_start_time_ms": 1795963500000,
+      "end_time_ms": 1795972500000,
+      "owner_expected_alert_local": "2026-11-29T23:15:00+07:00/2026-11-29T23:30:00+07:00",
+      "owner_expected_alert_utc": "2026-11-29T16:15:00Z/2026-11-29T16:30:00Z",
+      "owner_expected_alert_start_ms": 1795968900000,
+      "owner_expected_alert_end_ms": 1795969800000,
+      "verified_candle_count_inclusive": 76,
+      "verified_candle_count_with_75m_preroll": 151,
+      "first_close": "0.0042200",
+      "last_close": "0.0100230",
+      "normalized_payload_sha256": "cb9091190a7c3a7437dc51521cede2c65f07731325eb2fd80c6b923525a4338d"
+      ,"preroll_payload_sha256": "3098de5e8070f83345eb01095ddd9b82a0714655d46ce9e31ad00d832c3d951c"
+    },
+    {
+      "sample_id": "OWNER-EVAA-UP-01",
+      "symbol": "EVAAUSDT",
+      "label": "UP",
+      "local_interval": "2026-12-04T01:30:00+07:00/2026-12-04T03:00:00+07:00",
+      "utc_interval": "2026-12-03T18:30:00Z/2026-12-03T20:00:00Z",
+      "start_time_ms": 1796322600000,
+      "fetch_start_time_ms": 1796318100000,
+      "end_time_ms": 1796328000000,
+      "owner_expected_alert_local": "2026-12-04T02:00:00+07:00/2026-12-04T02:15:00+07:00",
+      "owner_expected_alert_utc": "2026-12-03T19:00:00Z/2026-12-03T19:15:00Z",
+      "owner_expected_alert_start_ms": 1796324400000,
+      "owner_expected_alert_end_ms": 1796325300000,
+      "verified_candle_count_inclusive": 91,
+      "verified_candle_count_with_75m_preroll": 166,
+      "first_close": "9.001800",
+      "last_close": "11.929200",
+      "normalized_payload_sha256": "b083dbc25ead6e8b32d0b8f24d4f86b53e59d74e9bc58aa778e07e4aab5214f0"
+      ,"preroll_payload_sha256": "6a630c3d17da899c5ae7dd9648347e6c109db66d18061eba153db226c1435fc2"
+    },
+    {
+      "sample_id": "OWNER-EVAA-DOWN-01",
+      "symbol": "EVAAUSDT",
+      "label": "DOWN",
+      "local_interval": "2026-12-04T14:30:00+07:00/2026-12-04T19:00:00+07:00",
+      "utc_interval": "2026-12-04T07:30:00Z/2026-12-04T12:00:00Z",
+      "start_time_ms": 1796369400000,
+      "fetch_start_time_ms": 1796364900000,
+      "end_time_ms": 1796385600000,
+      "owner_expected_alert_local": "2026-12-04T15:30:00+07:00/2026-12-04T15:45:00+07:00",
+      "owner_expected_alert_utc": "2026-12-04T08:30:00Z/2026-12-04T08:45:00Z",
+      "owner_expected_alert_start_ms": 1796373000000,
+      "owner_expected_alert_end_ms": 1796373900000,
+      "verified_candle_count_inclusive": 271,
+      "verified_candle_count_with_75m_preroll": 346,
+      "first_close": "5.478100",
+      "last_close": "2.709700",
+      "normalized_payload_sha256": "2af5e1eaf626a3280e17a98bdc217aa9dd214d46a5e80a15f3e50d624ad812ed"
+      ,"preroll_payload_sha256": "9298fb6746c3e9ca10e08b5f0e748d5165201f2f8b1ca11e5741228ea7aac627"
+    },
+    {
+      "sample_id": "OWNER-AIA-DOWN-01",
+      "symbol": "AIAUSDT",
+      "label": "DOWN",
+      "local_interval": "2026-12-03T15:30:00+07:00/2026-12-03T19:45:00+07:00",
+      "utc_interval": "2026-12-03T08:30:00Z/2026-12-03T12:45:00Z",
+      "start_time_ms": 1796286600000,
+      "fetch_start_time_ms": 1796282100000,
+      "end_time_ms": 1796301900000,
+      "owner_expected_alert_local": "2026-12-03T16:30:00+07:00/2026-12-03T16:45:00+07:00",
+      "owner_expected_alert_utc": "2026-12-03T09:30:00Z/2026-12-03T09:45:00Z",
+      "owner_expected_alert_start_ms": 1796290200000,
+      "owner_expected_alert_end_ms": 1796291100000,
+      "verified_candle_count_inclusive": 256,
+      "verified_candle_count_with_75m_preroll": 331,
+      "first_close": "0.0613200",
+      "last_close": "0.0528000",
+      "normalized_payload_sha256": "beae899f081a43fee7d8f4ff5fac0deddddba94c05b55e588abd37ac6fa40c97"
+      ,"preroll_payload_sha256": "f4c62dd0a52e532e3eff4bfa814dd48ec0520f8688e3814d15f1591d362dd385"
+    }
+  ]
+}

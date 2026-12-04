@@ -1,0 +1,19 @@
+{
+  "schema_version": "short-term-trend-t0-v1",
+  "verified_utc": "2026-12-04T00:00:00Z",
+  "market": "Binance USD-M Futures",
+  "scope": "USDT PERPETUAL TRADING",
+  "source_urls": [
+    "https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data",
+    "https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams"
+  ],
+  "causal_policy": "At evaluation t, only candles with close_time_ms <= t are visible",
+  "required_warmup_candles": 75,
+  "baseline_candles": 60,
+  "baseline_close_to_close_returns": 59,
+  "windows_minutes": [5, 10, 15],
+  "labels": ["UP", "DOWN", "NO_TREND", "SPIKE_REVERSAL", "CHOP", "INSUFFICIENT"],
+  "numeric_policy": "Decimal for market values; finite values only",
+  "synthetic": true,
+  "credentials": false
+}

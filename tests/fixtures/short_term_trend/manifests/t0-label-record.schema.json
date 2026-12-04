@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://top-futures.local/schemas/short-term-trend-label-v1.json",
+  "title": "Short-term trend labeled interval",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sample_id",
+    "symbol",
+    "label",
+    "onset_time_ms",
+    "confirmable_time_ms",
+    "end_time_ms",
+    "reviewer",
+    "confidence",
+    "reason",
+    "source_sha256",
+    "dataset_split"
+  ],
+  "properties": {
+    "sample_id": {"type": "string", "minLength": 1},
+    "symbol": {"type": "string", "pattern": "^[A-Z0-9]+USDT$"},
+    "label": {"enum": ["UP", "DOWN", "NO_TREND", "SPIKE_REVERSAL", "CHOP", "INSUFFICIENT"]},
+    "onset_time_ms": {"type": "integer", "minimum": 1},
+    "confirmable_time_ms": {"type": "integer", "minimum": 1},
+    "end_time_ms": {"type": "integer", "minimum": 1},
+    "reviewer": {"type": "string", "minLength": 1},
+    "confidence": {"enum": ["LOW", "MEDIUM", "HIGH"]},
+    "reason": {"type": "string", "minLength": 1},
+    "source_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "dataset_split": {"enum": ["CALIBRATION", "VALIDATION", "HOLDOUT"]}
+  }
+}

@@ -1,5 +1,7 @@
 # Rapid Move Alert — API contract và kế hoạch fixture
 
+> **LEGACY — KHÔNG DÙNG CHO TRIỂN KHAI MỚI.** API/fixture plan này mô tả detector rolling 60s. Kế hoạch Short-Term Persistent Trend phải được xây mới theo [đặc tả nghiệp vụ hiện hành](14-short-term-trend-business-requirements.md).
+
 ## 1. Nguồn sự thật và ngày xác minh
 
 Ngày xác minh: **2026-12-04**. Chỉ dùng tài liệu Binance/Telegram chính thức:

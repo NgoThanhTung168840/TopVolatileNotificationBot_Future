@@ -122,7 +122,28 @@ Không checkbox nào được xem là đã duyệt cho đến khi người dùng
 
 Duyệt tài liệu không tự động cho phép Telegram production; cổng đó chỉ mở sau Đợt 5/7.
 
-## 12. Phụ lục duyệt Rapid Move Alert
+## 12. Phụ lục duyệt Short-Term Persistent Trend Alert
+
+> Checklist Rapid Move legacy bên dưới đã bị thay thế và chỉ còn giá trị truy vết. Checklist hiện hành:
+
+- [x] Periodic Opportunity Report vẫn REST-first, chạy mỗi 5 phút và giữ nguyên công thức/ranking/state/output.
+- [x] Không có `IMPULSE`, `EXTREME ±15%`, `CRITICAL ±20%` hoặc alert chỉ từ một nến.
+- [x] Mục tiêu là xu hướng tăng/giảm tương đối đều trong khoảng ngắn; logic hai chiều đối xứng.
+- [x] Nến 1m là dữ liệu chính; đánh giá cửa sổ trượt 5m/10m/15m; 15m không phải hard gate.
+- [x] WebSocket phục vụ cập nhật/phát hiện sớm; REST xác minh candidate trước Telegram.
+- [x] Score gồm slope/fit, efficiency, progressive closes, structure, volatility-normalized return, volume/activity và execution quality.
+- [x] Single-candle dominance, spike hồi nhanh, structure break, spread/Last–Mark bất thường phải bị veto hoặc hạ điểm.
+- [x] State machine là NEUTRAL/FORMING/CONFIRMED/ACCELERATING/WEAKENING/ENDED; FORMING không gửi Telegram.
+- [x] Replay/calibration phải causal, không look-ahead và báo precision/recall/false-positive/detection delay.
+- [x] Trend pipeline phải bounded và không ảnh hưởng periodic report.
+- [ ] Technical design, API/fixture plan và migration plan mới đã được review nhất quán.
+- [ ] Production thresholds đã được calibration và duyệt.
+- [x] Metric target T0/T2 đã duyệt: precision tổng >=80%, từng chiều >=75%, spike rejection >=90%, P90 delay <=5 phút và target <=12 alerts/giờ.
+- [x] T0-Contract đã duyệt: closed 1m confirmation, warm-up 75, windows 5/10/15, feature formulas và no production threshold trong T1.
+
+Đặc tả hiện hành: [14-short-term-trend-business-requirements.md](14-short-term-trend-business-requirements.md).
+
+### 12-L. Checklist Rapid Move legacy — KHÔNG CÒN HIỆU LỰC
 
 - [x] Periodic Opportunity Report vẫn REST-first, chạy mỗi 5 phút và không đổi công thức/ranking/state hiện tại.
 - [x] Rapid Move Alert là pipeline độc lập; lỗi/reconnect/alert storm không được ảnh hưởng periodic report.

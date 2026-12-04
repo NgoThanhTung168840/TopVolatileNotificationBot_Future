@@ -1,5 +1,7 @@
 # Thiết kế kỹ thuật Rapid Move Alert
 
+> **LEGACY — KHÔNG DÙNG CHO TRIỂN KHAI MỚI.** Cơ chế rolling 60s/EXTREME/CRITICAL đã bị thay thế bởi [đặc tả Short-Term Persistent Trend](14-short-term-trend-business-requirements.md). Cần viết technical design thay thế và được duyệt trước khi sửa code.
+
 ## 1. Trạng thái và phạm vi
 
 Tài liệu này triển khai baseline nghiệp vụ `rapid-move-design-v1` đã duyệt ngày 2026-12-04. Đây là thiết kế, chưa phải source code. `Periodic Opportunity Report` hiện tại giữ nguyên REST-first, lịch 5 phút, Opportunity Score, Top 3 và state/streak.

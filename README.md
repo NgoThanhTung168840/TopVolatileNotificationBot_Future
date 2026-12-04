@@ -19,6 +19,11 @@ Bot quan sát độc lập cho **Binance USDⓈ-M Futures**, chỉ theo dõi h�
 - [Rapid Move — thiết kế kỹ thuật](docs/10-rapid-move-technical-design.md)
 - [Rapid Move — API contract và fixture plan](docs/11-rapid-move-api-and-fixture-plan.md)
 - [Rapid Move — kế hoạch triển khai R1–R4](docs/12-rapid-move-implementation-plan.md)
+- [Short-Term Trend — đặc tả nghiệp vụ hiện hành](docs/14-short-term-trend-business-requirements.md)
+- [Short-Term Trend — đề xuất triển khai T0–T5](docs/15-short-term-trend-implementation-proposal.md)
+- [Short-Term Trend T0 — data/feature contract](docs/16-short-term-trend-t0-data-contract.md)
+- [Short-Term Trend T0 — dataset/calibration protocol](docs/17-short-term-trend-t0-dataset-calibration.md)
+- [Short-Term Trend T0 — requirement/test matrix](docs/18-short-term-trend-t0-test-matrix.md)
 
 ## Chạy an toàn
 
@@ -36,7 +41,8 @@ Fixture smoke: `python scripts/release_smoke.py`. Live public smoke:
 - Không phát tín hiệu LONG/SHORT, không đặt lệnh và không dùng Binance API key.
 - Không lưu lịch sử thị trường hoặc log nghiệp vụ dài hạn.
 - Periodic report vẫn REST-first, dùng nến 1 phút đã đóng và chạy sau mỗi mốc 5 phút.
-- Rapid Move Alert đã được duyệt ở mức tài liệu, dùng public WebSocket + REST verification và chưa được triển khai trong phiên bản `0.1.0`.
+- Rapid Move legacy đã được triển khai nhưng phải giữ disabled và không còn là nghiệp vụ hiện hành.
+- Short-Term Persistent Trend đã chốt nghiệp vụ; technical/API/fixture/calibration plan mới phải được duyệt trước khi sửa code.
 
 ## Quality gates
 

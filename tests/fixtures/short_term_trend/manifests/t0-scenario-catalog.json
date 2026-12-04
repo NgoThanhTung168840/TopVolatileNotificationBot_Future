@@ -1,0 +1,49 @@
+{
+  "schema_version": "short-term-trend-t0-v1",
+  "purpose": "Contract and reviewer seed cases; not a calibration dataset",
+  "scenarios": [
+    {
+      "id": "STT-SYN-UP-01",
+      "label": "UP",
+      "closes": [100, 100.4, 100.9, 101.3, 101.8, 102.2, 102.7, 103.1, 103.7, 104.2, 104.8, 105.3, 105.9, 106.5, 107.1],
+      "expectation": "high positive slope/fit/efficiency; distributed move"
+    },
+    {
+      "id": "STT-SYN-DOWN-01",
+      "label": "DOWN",
+      "closes": [100, 99.6, 99.1, 98.7, 98.2, 97.8, 97.3, 96.9, 96.3, 95.8, 95.2, 94.7, 94.1, 93.5, 92.9],
+      "expectation": "sign-mirror of STT-SYN-UP-01 within numeric tolerance"
+    },
+    {
+      "id": "STT-SYN-PULLBACK-01",
+      "label": "UP",
+      "closes": [100, 100.8, 101.5, 101.2, 102.0, 102.7, 102.4, 103.2, 104.0, 103.7, 104.5, 105.1, 104.8, 105.7, 106.4],
+      "expectation": "small counter candles do not destroy positive structure"
+    },
+    {
+      "id": "STT-SYN-SPIKE-01",
+      "label": "SPIKE_REVERSAL",
+      "closes": [100, 100.1, 100.0, 100.2, 100.1, 118, 108, 102, 100.8, 100.3, 100.1, 100, 99.9, 100.1, 100],
+      "expectation": "single-candle dominance and pullback veto"
+    },
+    {
+      "id": "STT-SYN-CHOP-01",
+      "label": "CHOP",
+      "closes": [100, 103, 99, 104, 100, 105, 101, 106, 102, 107, 103, 108, 104, 109, 105],
+      "expectation": "large path and low efficiency despite positive net move"
+    },
+    {
+      "id": "STT-SYN-FLAT-01",
+      "label": "NO_TREND",
+      "closes": [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100],
+      "expectation": "zero slope/path handled without NaN"
+    },
+    {
+      "id": "STT-SYN-GAP-01",
+      "label": "INSUFFICIENT",
+      "open_time_offsets_minutes": [0, 1, 2, 4, 5],
+      "closes": [100, 101, 102, 104, 105],
+      "expectation": "missing minute rejects the entire evaluation"
+    }
+  ]
+}

@@ -11,7 +11,9 @@
 - Mọi thay đổi universe, công thức, gate, threshold, state hoặc disclaimer phải cập nhật đặc tả và golden tests trước implementation.
 - Rapid Move Alert là workstream mới, không được chèn ngầm vào pipeline báo cáo 5 phút. Chưa viết code cho workstream này trước khi phụ lục duyệt và tài liệu kỹ thuật/API/fixture được chốt.
 
-## 1.1. Workstream bổ sung — Rapid Move Alert
+## 1.1. Workstream bổ sung — Short-Term Persistent Trend Alert
+
+> Kế hoạch Rapid Move R0–R4 bên dưới đã hoàn tất về mặt code legacy nhưng không còn phù hợp với nghiệp vụ mới. Phương án thay thế và migration nằm tại [15-short-term-trend-implementation-proposal.md](15-short-term-trend-implementation-proposal.md). Không bật production behavior legacy.
 
 Workstream này được triển khai sau baseline Đợt 1–8 và có cổng Go/No-Go riêng:
 

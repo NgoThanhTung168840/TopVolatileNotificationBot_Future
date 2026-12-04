@@ -218,6 +218,9 @@ tempCodeRunnerFile.py
 # Local Git worktrees used for staged implementation
 .worktrees/
 
+# T0 raw public market captures and reviewer working packets
+.t0-data/
+
 # Ruff stuff:
 .ruff_cache/
 

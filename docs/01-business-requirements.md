@@ -5,15 +5,15 @@
 TopFuturesNotificationBot là repository độc lập dùng public market data của Binance USDⓈ-M Futures cho hai luồng nghiệp vụ độc lập:
 
 1. `Periodic Opportunity Report`: xếp hạng tương đối bằng `Opportunity Score` và gửi tối đa ba quan sát qua Telegram sau mỗi mốc 5 phút.
-2. `Rapid Move Alert`: theo dõi giá thời gian thực để cảnh báo riêng khi một hợp đồng tăng hoặc giảm đột ngột trong rolling window 60 giây.
+2. `Short-Term Persistent Trend Alert`: theo dõi giá thời gian thực để cảnh báo riêng khi một hợp đồng hình thành xu hướng tăng hoặc giảm tương đối đều trong khoảng ngắn 5–15 phút.
 
 Universe chỉ gồm symbol đồng thời thỏa `quoteAsset = USDT`, `contractType = PERPETUAL`, `status = TRADING`. Không gồm USDC perpetual hoặc delivery contract.
 
 Bot không khuyến nghị LONG/SHORT, BUY/SELL; không đặt, sửa hoặc hủy lệnh; không dùng Binance API key; không truy cập account/trading endpoint; không sao chép code, cấu hình, secret hoặc Git history từ bot Spot. Score là công cụ xếp hạng tương đối, không phải xác suất thắng và không hoàn toàn so sánh tuyệt đối giữa các ngày.
 
-Luồng báo cáo 5 phút tiếp tục là REST-first và chỉ dùng nến 1 phút đã đóng. Rapid Move Alert dùng Binance public WebSocket để phát hiện sớm và public REST để xác minh trước khi gửi. Không có database, backtest hay kho lịch sử nghiệp vụ; mọi rolling window, cooldown và state cảnh báo chỉ ở RAM và reset sau restart.
+Luồng báo cáo 5 phút tiếp tục là REST-first và chỉ dùng nến 1 phút đã đóng. Short-Term Persistent Trend Alert dùng Binance public WebSocket để cập nhật nến 1 phút/cửa sổ trượt và public REST để xác minh trước khi gửi. Không có database hoặc kho lịch sử nghiệp vụ dài hạn; mọi cửa sổ, cooldown và state cảnh báo chỉ ở RAM và reset sau restart.
 
-Hai luồng không chia sẻ lịch chạy, ranking state hoặc streak. Mất WebSocket, reconnect hay lỗi Rapid Move Alert không được dừng, trì hoãn hoặc làm thay đổi kết quả Periodic Opportunity Report.
+Hai luồng không chia sẻ lịch chạy, ranking state hoặc streak. Mất WebSocket, reconnect hay lỗi Trend Alert không được dừng, trì hoãn hoặc làm thay đổi kết quả Periodic Opportunity Report.
 
 ## 2. Mô hình thời gian
 
@@ -245,7 +245,20 @@ Không lưu dài hạn candle history, raw Binance payload, candidate/report/ran
 - Request budget, partial failure, secret redaction và retention đúng policy.
 - Không có Binance API key, order endpoint, database hoặc dependency từ bot Spot.
 
-## 16. Rapid Move Alert — cảnh báo biến động tức thời
+## 16. Short-Term Persistent Trend Alert
+
+> **Quy tắc hiện hành:** Đặc tả nghiệp vụ chi tiết nằm tại [14-short-term-trend-business-requirements.md](14-short-term-trend-business-requirements.md) và thay thế toàn bộ cơ chế Rapid Move legacy bên dưới. Không còn `IMPULSE`, rolling-return 60 giây, `EXTREME ±15%`, `CRITICAL ±20%` hay nâng cấp EXTREME→CRITICAL. Nội dung legacy được giữ tạm thời chỉ để truy vết migration và không được dùng làm yêu cầu triển khai mới.
+
+### 16.0. Quyết định thay thế
+
+- Báo cáo Top 3 vẫn REST-first, chạy sau mỗi mốc 5 phút và giữ nguyên score/ranking/state/output.
+- Luồng riêng chỉ phát hiện xu hướng tăng/giảm tương đối đều trong khoảng ngắn bằng nến 1m và cửa sổ trượt 5m/10m/15m.
+- WebSocket phục vụ cập nhật/phát hiện sớm; REST xác minh candidate trước Telegram.
+- Không bắt buộc mọi nến cùng màu; quyết định dựa trên slope, regression fit, directional efficiency, progressive closes, cấu trúc giá, return chuẩn hóa volatility, volume/activity và execution quality.
+- 15m là bằng chứng hỗ trợ, không phải hard gate gây trễ.
+- Không viết hoặc sửa code theo cơ chế mới trước khi technical design, API/fixture plan và migration plan được duyệt.
+
+## 16-L. Rapid Move legacy — KHÔNG CÒN HIỆU LỰC
 
 ### 16.1. Mục tiêu và ranh giới
 
@@ -382,7 +395,7 @@ Renderer áp dụng cùng HTML escaping, secret redaction và giới hạn Teleg
 - Nội dung cảnh báo tăng/giảm đối xứng, có dấu, timestamp, verification fields và disclaimer; không có LONG/SHORT/BUY/SELL.
 - Test chứng minh lỗi Rapid Move pipeline không thay đổi Opportunity Score, Top 3 state/streak hoặc periodic report delivery.
 
-## 17. Quyết định đã duyệt cho Rapid Move Alert
+## 17-L. Quyết định Rapid Move legacy — KHÔNG CÒN HIỆU LỰC
 
 Chủ dự án duyệt ngày 2026-12-04 (Asia/Bangkok):
 

@@ -1,5 +1,7 @@
 # Kế hoạch triển khai Rapid Move Alert — R1 đến R4
 
+> **LEGACY — ĐÃ HOÀN TẤT NHƯNG KHÔNG CÒN LÀ NGHIỆP VỤ HIỆN HÀNH.** Không bật production behavior cũ. Migration đề xuất nằm tại [15-short-term-trend-implementation-proposal.md](15-short-term-trend-implementation-proposal.md).
+
 ## 1. Nguyên tắc
 
 - Đây là workstream sau baseline Đợt 1–8; không sửa hành vi Periodic Opportunity Report nếu không có change request riêng.
