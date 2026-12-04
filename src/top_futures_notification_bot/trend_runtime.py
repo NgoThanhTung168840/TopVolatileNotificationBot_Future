@@ -12,6 +12,7 @@ import asyncio
 import json
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -310,18 +311,22 @@ class TrendRuntime:
             processed = await self.process_one()
             if not processed and len(self._queue) > 0:
                 # The remaining item is leased by another worker. Sleep until that
-                # worker completes or releases it instead of spinning on lease().
-                await self._wake.wait()
+                # worker completes or releases it. A bounded timeout also resumes
+                # after periodic work starts allowing background work again.
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), timeout=0.05)
 
     async def process_one(self, *, enforce_timeout: bool = True) -> bool:
         """Process one queued candidate; the non-timeout path enables deterministic tests."""
         lease = self._queue.lease()
         if lease is None:
             return False
+        notify_peers = True
         try:
             async with self._arbiter.background_slot() as allowed:
                 if not allowed:
                     self._queue.release(lease)
+                    notify_peers = False
                     return False
                 verification = self._verifier.verify(lease.candidate)
                 result = (
@@ -369,4 +374,5 @@ class TrendRuntime:
             return True
         finally:
             # Wake idle peers after complete/release/generation invalidation.
-            self._wake.set()
+            if notify_peers:
+                self._wake.set()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -92,6 +93,18 @@ class RejectingVerifier:
         return TrendVerificationResult(None, self.reason)
 
 
+class ToggleArbiter(ResourceArbiter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.allowed = False
+        self.attempts = 0
+
+    @asynccontextmanager
+    async def background_slot(self):  # type: ignore[no-untyped-def]
+        self.attempts += 1
+        yield self.allowed
+
+
 def policy() -> TrendLifecyclePolicy:
     return TrendLifecyclePolicy(2, 2, 2, 3, 2, 60, 80, 40)
 
@@ -131,6 +144,7 @@ def queued_runtime(
     verifier_value: object,
     *,
     rate_cap: RapidRateCap | None = None,
+    arbiter: ResourceArbiter | None = None,
 ) -> TrendRuntime:
     runtime = TrendRuntime(
         enabled=True,
@@ -139,7 +153,7 @@ def queued_runtime(
         policy=policy(),
         verifier=verifier_value,  # type: ignore[arg-type]
         sender=sender,
-        arbiter=ResourceArbiter(),
+        arbiter=arbiter or ResourceArbiter(),
         universe=lambda: frozenset({"ABCUSDT"}),
         policy_hash=HASH,
         rate_cap=rate_cap,
@@ -299,6 +313,19 @@ def test_second_worker_with_one_leased_item_returns_once_without_verifying() -> 
     assert run_immediate(runtime.process_one(enforce_timeout=False)) is False
     assert verifier_value.calls == 0 and sender.calls == 0
     runtime._queue.release(lease)
+
+
+def test_periodic_arbiter_denial_is_bounded_and_resumes_after_allow() -> None:
+    arbiter = ToggleArbiter()
+    sender = RecordingSender(DeliveryResult(True, 1, 1))
+    verifier_value = RecordingVerifier()
+    runtime = queued_runtime(sender, verifier_value, arbiter=arbiter)
+    assert run_immediate(runtime.process_one(enforce_timeout=False)) is False
+    assert arbiter.attempts == 1 and verifier_value.calls == 0 and sender.calls == 0
+    assert runtime.health_snapshot().queue_depth == 1
+    arbiter.allowed = True
+    assert run_immediate(runtime.process_one(enforce_timeout=False)) is True
+    assert arbiter.attempts == 2 and verifier_value.calls == 1 and sender.calls == 1
 
 
 def test_shadow_advances_lifecycle_without_rest_or_telegram() -> None:
