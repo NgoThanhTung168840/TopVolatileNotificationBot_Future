@@ -75,18 +75,11 @@ def reconcile_window(
     sample: int,
     evaluation: RapidWindowEvaluation,
     *,
-    oracle: OracleEvaluation | None = None,
+    oracle: OracleEvaluation,
     capture_utc: str | None = None,
 ) -> ReconciliationRow:
     if sample <= 0:
         raise ValueError("sample must be positive")
-    if oracle is None:
-        independent = (
-            (evaluation.current.price - evaluation.reference_60s.price)
-            / evaluation.reference_60s.price
-            * Decimal("100")
-        )
-        oracle = OracleEvaluation(evaluation.reference_60s.event_time_ms, independent)
     delta = evaluation.return_60s - oracle.return_percent
     return ReconciliationRow(
         sample,

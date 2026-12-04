@@ -7,8 +7,9 @@ import statistics
 import time
 import tracemalloc
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import redirect_stdout
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -26,12 +27,18 @@ from top_futures_notification_bot.binance_http import (
     RateLimited,
     RequestRejected,
 )
+from top_futures_notification_bot.config import Settings
 from top_futures_notification_bot.domain import ReasonCode
 from top_futures_notification_bot.endpoints import (
     BINANCE_RAPID_WS_URL,
     is_allowed_rapid_ws_url,
 )
 from top_futures_notification_bot.orchestration import BatchOrchestrator, PipelineSnapshot
+from top_futures_notification_bot.pipeline_adapter import (
+    ConcretePipelineAdapter,
+    PipelinePolicy,
+    ProductionPipelineSources,
+)
 from top_futures_notification_bot.rapid_alerting import (
     RapidCoordinator,
     RapidRateCap,
@@ -59,9 +66,9 @@ from top_futures_notification_bot.rapid_verifier import (
     RapidRestVerifier,
 )
 from top_futures_notification_bot.scheduler import Scheduler
-from top_futures_notification_bot.selection import build_market_context
 from top_futures_notification_bot.state import ReportState
 from top_futures_notification_bot.telegram import DeliveryResult
+from top_futures_notification_bot.universe import ExchangeInfoCache
 from top_futures_notification_bot.weight import RequestWeightGovernor
 
 NOW = 1_796_342_400_000
@@ -104,8 +111,14 @@ class RaisingSource:
 class ProductionFakeTransport:
     request_timeout_seconds = 1.0
 
-    def __init__(self, symbols: str | tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        symbols: str | tuple[str, ...],
+        *,
+        now_ms: Callable[[], int] = lambda: NOW,
+    ) -> None:
         self.symbols = (symbols,) if isinstance(symbols, str) else symbols
+        self.now_ms = now_ms
         self.calls: list[str] = []
         self.closed = False
 
@@ -122,7 +135,7 @@ class ProductionFakeTransport:
                     "bidQty": "100",
                     "askPrice": "120.02",
                     "askQty": "100",
-                    "time": NOW,
+                    "time": self.now_ms(),
                 }
                 for symbol in self.symbols
             ]
@@ -133,7 +146,7 @@ class ProductionFakeTransport:
                     "markPrice": "120",
                     "indexPrice": "120",
                     "lastFundingRate": "0.0001",
-                    "time": NOW,
+                    "time": self.now_ms(),
                 }
                 for symbol in self.symbols
             ]
@@ -166,17 +179,16 @@ class RecordingSender:
         return DeliveryResult(True, len(parts), len(parts))
 
 
-class EmptyPeriodicPipeline:
-    def __init__(self, arbiter: ResourceArbiter) -> None:
-        self.arbiter = arbiter
+class ArbitratedConcretePipeline:
+    def __init__(self, arbiter: ResourceArbiter, pipeline: ConcretePipelineAdapter) -> None:
+        self.arbiter, self.pipeline = arbiter, pipeline
         self.calls: list[int] = []
 
     async def build(self, *, as_of_ms: int, deadline: BatchDeadline) -> PipelineSnapshot:
         async with self.arbiter.periodic_slot():
             deadline.remaining()
             self.calls.append(as_of_ms)
-            await asyncio.sleep(0)
-            return PipelineSnapshot((), build_market_context({}, all_candle_metrics={}), 0, 0, 0, 0)
+            return await self.pipeline.build(as_of_ms=as_of_ms, deadline=deadline)
 
 
 class AcceleratedClock:
@@ -191,20 +203,181 @@ class AcceleratedClock:
         await asyncio.sleep(0)
 
 
+class PeriodicProductionTransport:
+    request_timeout_seconds = 1.0
+
+    def __init__(self, clock: AcceleratedClock) -> None:
+        self.clock = clock
+        self.calls: list[str] = []
+
+    async def get(
+        self, path: str, *, params: Mapping[str, str | int] | None = None
+    ) -> HttpResponse:
+        self.calls.append(path)
+        now = self.clock.current_ms()
+        headers = {"X-MBX-USED-WEIGHT-1M": str(len(self.calls))}
+        if path == "/fapi/v1/time":
+            return HttpResponse(200, headers, {"serverTime": now})
+        if path == "/fapi/v1/exchangeInfo":
+            return HttpResponse(
+                200,
+                headers,
+                {
+                    "rateLimits": [
+                        {
+                            "rateLimitType": "REQUEST_WEIGHT",
+                            "interval": "MINUTE",
+                            "intervalNum": 1,
+                            "limit": 2400,
+                        }
+                    ],
+                    "symbols": [
+                        {
+                            "symbol": "BTCUSDT",
+                            "quoteAsset": "USDT",
+                            "contractType": "PERPETUAL",
+                            "status": "TRADING",
+                        }
+                    ],
+                },
+            )
+        if path == "/fapi/v1/ticker/24hr":
+            return HttpResponse(
+                200,
+                headers,
+                [{"symbol": "BTCUSDT", "quoteVolume": "100000000", "closeTime": now}],
+            )
+        if path == "/fapi/v1/klines":
+            assert params is not None
+            as_of = int(params["endTime"]) + 1
+            start = as_of - 65 * 60_000
+            return HttpResponse(
+                200,
+                headers,
+                [
+                    [
+                        start + index * 60_000,
+                        "100",
+                        "101",
+                        "99",
+                        "100.5" if index >= 60 else "100",
+                        "0",
+                        start + (index + 1) * 60_000 - 1,
+                        "20000",
+                        50,
+                        "0",
+                        "0",
+                        "0",
+                    ]
+                    for index in range(65)
+                ],
+            )
+        if path == "/fapi/v1/ticker/bookTicker":
+            return HttpResponse(
+                200,
+                headers,
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        "bidPrice": "100.49",
+                        "bidQty": "1000",
+                        "askPrice": "100.51",
+                        "askQty": "1000",
+                        "time": now,
+                    }
+                ],
+            )
+        if path == "/fapi/v1/premiumIndex":
+            return HttpResponse(
+                200,
+                headers,
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        "markPrice": "100.5",
+                        "indexPrice": "100.4",
+                        "lastFundingRate": "0.0001",
+                        "time": now,
+                    }
+                ],
+            )
+        if path == "/futures/data/openInterestHist":
+            assert params is not None
+            as_of = int(params["endTime"])
+            return HttpResponse(
+                200,
+                headers,
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        "sumOpenInterestValue": "1000000",
+                        "timestamp": as_of - 300_000,
+                    },
+                    {
+                        "symbol": "BTCUSDT",
+                        "sumOpenInterestValue": "1010000",
+                        "timestamp": as_of,
+                    },
+                ],
+            )
+        raise AssertionError(path)
+
+    async def aclose(self) -> None:
+        return None
+
+
+def production_periodic_pipeline(
+    clock: AcceleratedClock, arbiter: ResourceArbiter
+) -> tuple[ArbitratedConcretePipeline, BinanceHttpClient, RequestWeightGovernor]:
+    governor = RequestWeightGovernor(
+        limit=2400,
+        headroom=Decimal("0.25"),
+        monotonic=lambda: clock.current_ms() / 1000,
+        epoch_seconds=lambda: clock.current_ms() / 1000,
+    )
+    client = BinanceHttpClient(
+        transport=PeriodicProductionTransport(clock),
+        governor=governor,
+        max_retries=0,
+        circuit=IpBanCircuit(monotonic=lambda: clock.current_ms() / 1000),
+        request_timeout_seconds=1,
+    )
+    settings = replace(
+        Settings(),
+        min_24h_quote_volume=Decimal("100"),
+        request_timeout_seconds=Decimal("1"),
+        batch_timeout_seconds=Decimal("5"),
+    )
+    sources = ProductionPipelineSources(
+        client=client,
+        governor=governor,
+        exchange_cache=ExchangeInfoCache(
+            ttl_seconds=60, monotonic=lambda: clock.current_ms() / 1000
+        ),
+        settings=settings,
+        now_ms=clock.current_ms,
+    )
+    concrete = ConcretePipelineAdapter(
+        sources=sources,
+        policy=PipelinePolicy(Decimal("100000"), 200, Decimal("0")),
+    )
+    return ArbitratedConcretePipeline(arbiter, concrete), client, governor
+
+
 class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_r4_joint_scheduler_orchestrator_and_rapid_share_resources(self) -> None:
         arbiter = ResourceArbiter(rapid_concurrency=4)
         recording = RecordingSender()
         serialized = SerializedSender(recording)
         periodic_state = ReportState()
-        pipeline = EmptyPeriodicPipeline(arbiter)
+        clock = AcceleratedClock(NOW)
+        pipeline, periodic_client, periodic_governor = production_periodic_pipeline(clock, arbiter)
         orchestrator = BatchOrchestrator(
             pipeline=pipeline,
             delivery=serialized,
             state=periodic_state,
             display_timezone="UTC",
         )
-        clock = AcceleratedClock(NOW)
         scheduler = Scheduler(
             orchestrator=orchestrator,
             grace_seconds=0,
@@ -257,8 +430,10 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
         control_sender = RecordingSender()
         control_arbiter = ResourceArbiter()
         control_state = ReportState()
-        control_pipeline = EmptyPeriodicPipeline(control_arbiter)
         control_clock = AcceleratedClock(NOW)
+        control_pipeline, control_client, _ = production_periodic_pipeline(
+            control_clock, control_arbiter
+        )
         control_scheduler = Scheduler(
             orchestrator=BatchOrchestrator(
                 pipeline=control_pipeline,
@@ -275,34 +450,40 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(control_sender.groups[0], recording.groups)
         self.assertEqual(pipeline.calls, control_pipeline.calls)
         self.assertEqual(periodic_state.committed, control_state.committed)
+        periodic_weight = await periodic_governor.snapshot()
+        self.assertLessEqual(periodic_weight.used, periodic_weight.usable)
         weight = await governor.snapshot()
         self.assertGreaterEqual(Decimal(weight.remaining) / Decimal(weight.usable), Decimal("0.25"))
         await scheduler.shutdown(timeout_seconds=1)
         await control_scheduler.shutdown(timeout_seconds=1)
         await coordinator.shutdown()
         await client.aclose()
+        await periodic_client.aclose()
+        await control_client.aclose()
 
     async def test_r4_soak_288_cycles_through_production_rest_and_coordinator(self) -> None:
         events = tuple(pending(index) for index in range(288))
         symbols = tuple(event.symbol for event in events)
-        transport = ProductionFakeTransport(symbols)
+        rapid_clock = [NOW + 1_000]
+        transport = ProductionFakeTransport(symbols, now_ms=lambda: rapid_clock[0])
         governor = RequestWeightGovernor(
             limit=2400,
             headroom=Decimal("0.25"),
-            monotonic=time.monotonic,
-            epoch_seconds=time.time,
+            monotonic=lambda: rapid_clock[0] / 1000,
+            epoch_seconds=lambda: rapid_clock[0] / 1000,
         )
         client = BinanceHttpClient(
             transport=transport,
             governor=governor,
             max_retries=0,
-            circuit=IpBanCircuit(),
+            circuit=IpBanCircuit(monotonic=lambda: rapid_clock[0] / 1000),
             request_timeout_seconds=1,
         )
         verifier = RapidRestVerifier(
             source=ProductionRapidVerificationSource(client),
             universe=lambda: frozenset(symbols),
-            now_ms=lambda: NOW + 1_000,
+            now_ms=lambda: rapid_clock[0],
+            maximum_event_age_ms=1_000_000,
         )
         queue = RapidPendingQueue()
         arbiter = ResourceArbiter(rapid_concurrency=4)
@@ -315,19 +496,22 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
             state=RapidStateStore(),
             arbiter=arbiter,
             rate_cap=RapidRateCap(),
-            now_ms=lambda: NOW + 1_000,
+            now_ms=lambda: rapid_clock[0],
             worker_count=4,
         )
         gc.collect()
         tracemalloc.start()
         baseline = tracemalloc.get_traced_memory()[0]
         latencies: list[float] = []
+        await coordinator.start()
         for event in events:
+            rapid_clock[0] += 1_100
             async with arbiter.periodic_slot():
                 self.assertEqual(arbiter.active_rapid, 0)
             queue.offer(event)
             started = time.perf_counter()
-            self.assertIsNone(await coordinator.process_one())
+            while queue.depth:
+                await asyncio.sleep(0.001)
             latencies.append(time.perf_counter() - started)
         gc.collect()
         current, peak = tracemalloc.get_traced_memory()
@@ -338,6 +522,7 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(peak - baseline, 20 * 1024 * 1024)
         self.assertEqual(queue.depth, 0)
         self.assertLessEqual(coordinator.worker_count, 4)
+        self.assertEqual(coordinator.health().workers, 4)
         weight = await governor.snapshot()
         self.assertGreaterEqual(Decimal(weight.remaining) / Decimal(weight.usable), Decimal("0.25"))
         await coordinator.shutdown()
