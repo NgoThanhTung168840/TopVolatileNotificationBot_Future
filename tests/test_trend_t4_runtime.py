@@ -248,7 +248,11 @@ def test_worker_verifies_before_successful_send_and_commits() -> None:
 
 
 @pytest.mark.parametrize(
-    "delivery", [DeliveryResult(False, 0, 1, 1), DeliveryResult(False, 0, 1, None)]
+    "delivery",
+    [
+        DeliveryResult(False, 0, 1, 1),
+        DeliveryResult(False, 0, 1, None, ambiguous_timeout=True),
+    ],
 )
 def test_worker_failure_or_ambiguous_delivery_never_commits(delivery: DeliveryResult) -> None:
     sender = RecordingSender(delivery)
@@ -284,6 +288,17 @@ def test_worker_rate_cap_drops_without_sending() -> None:
     runtime = queued_runtime(sender, RecordingVerifier(), rate_cap=rate_cap)
     assert run_immediate(runtime.process_one(enforce_timeout=False)) is True
     assert sender.calls == 0 and runtime.health_snapshot().queue_depth == 0
+
+
+def test_second_worker_with_one_leased_item_returns_once_without_verifying() -> None:
+    sender = RecordingSender(DeliveryResult(True, 1, 1))
+    verifier_value = RecordingVerifier()
+    runtime = queued_runtime(sender, verifier_value)
+    lease = runtime._queue.lease()
+    assert lease is not None
+    assert run_immediate(runtime.process_one(enforce_timeout=False)) is False
+    assert verifier_value.calls == 0 and sender.calls == 0
+    runtime._queue.release(lease)
 
 
 def test_shadow_advances_lifecycle_without_rest_or_telegram() -> None:

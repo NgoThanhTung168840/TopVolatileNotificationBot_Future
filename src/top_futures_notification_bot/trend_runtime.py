@@ -307,7 +307,11 @@ class TrendRuntime:
                 if len(self._queue) == 0:
                     await self._wake.wait()
                 continue
-            await self.process_one()
+            processed = await self.process_one()
+            if not processed and len(self._queue) > 0:
+                # The remaining item is leased by another worker. Sleep until that
+                # worker completes or releases it instead of spinning on lease().
+                await self._wake.wait()
 
     async def process_one(self, *, enforce_timeout: bool = True) -> bool:
         """Process one queued candidate; the non-timeout path enables deterministic tests."""
@@ -363,3 +367,6 @@ class TrendRuntime:
             self._counters = replace(self._counters, rejected=self._counters.rejected + 1)
             self._queue.complete(lease)
             return True
+        finally:
+            # Wake idle peers after complete/release/generation invalidation.
+            self._wake.set()
