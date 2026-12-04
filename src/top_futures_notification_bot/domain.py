@@ -103,6 +103,7 @@ class ReasonCode(StrEnum):
     RAPID_OUT_OF_ORDER = "RAPID_OUT_OF_ORDER"
     RAPID_FUTURE_EVENT = "RAPID_FUTURE_EVENT"
     RAPID_WS_STALE = "RAPID_WS_STALE"
+    RAPID_INVALID_STORM = "RAPID_INVALID_STORM"
 
 
 @dataclass(frozen=True, slots=True)

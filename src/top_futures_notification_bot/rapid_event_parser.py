@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from types import MappingProxyType
 
 from .domain import DomainValidationError, ReasonCode, parse_decimal, parse_timestamp_ms
 
@@ -34,7 +32,14 @@ class RapidPriceObservation:
 @dataclass(frozen=True, slots=True)
 class RapidFrameResult:
     accepted: tuple[RapidPriceObservation, ...]
-    rejected: Mapping[str, ReasonCode]
+    rejected: tuple[RapidRecordRejection, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RapidRecordRejection:
+    index: int
+    symbol: str | None
+    reason: ReasonCode
 
 
 class RapidFrameError(ValueError):
@@ -70,48 +75,47 @@ def parse_rapid_frame(
         raise RapidFrameError(ReasonCode.RAPID_INVALID_FRAME)
 
     accepted: list[RapidPriceObservation] = []
-    rejected: dict[str, ReasonCode] = {}
+    rejected: list[RapidRecordRejection] = []
     seen_relevant: set[str] = set()
     for index, raw in enumerate(payload):
-        key = f"record:{index}"
         if not isinstance(raw, dict):
-            rejected[key] = ReasonCode.RAPID_INVALID_RECORD
+            rejected.append(RapidRecordRejection(index, None, ReasonCode.RAPID_INVALID_RECORD))
             continue
         symbol = raw.get("s")
         if not isinstance(symbol, str) or not _SYMBOL_RE.fullmatch(symbol):
-            rejected[key] = ReasonCode.RAPID_INVALID_RECORD
+            rejected.append(RapidRecordRejection(index, None, ReasonCode.RAPID_INVALID_RECORD))
             continue
-        key = symbol
         if symbol not in universe:
-            rejected[key] = ReasonCode.RAPID_UNKNOWN_SYMBOL
+            rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_UNKNOWN_SYMBOL))
             continue
         if symbol in seen_relevant:
-            rejected[key] = ReasonCode.RAPID_INVALID_RECORD
-            accepted = [item for item in accepted if item.symbol != symbol]
+            rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_INVALID_RECORD))
             continue
         seen_relevant.add(symbol)
         if raw.get("e") != "24hrMiniTicker":
-            rejected[key] = ReasonCode.RAPID_INVALID_RECORD
+            rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_INVALID_RECORD))
             continue
         try:
             event_time = parse_timestamp_ms(raw.get("E"), field_name="E")
         except DomainValidationError:
-            rejected[key] = ReasonCode.RAPID_INVALID_EVENT_TIME
+            rejected.append(
+                RapidRecordRejection(index, symbol, ReasonCode.RAPID_INVALID_EVENT_TIME)
+            )
             continue
         if event_time > now_ms + future_tolerance_ms:
-            rejected[key] = ReasonCode.RAPID_FUTURE_EVENT
+            rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_FUTURE_EVENT))
             continue
         price_raw = raw.get("c")
         if not isinstance(price_raw, str):
-            rejected[key] = ReasonCode.RAPID_INVALID_PRICE
+            rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_INVALID_PRICE))
             continue
         try:
             price = parse_decimal(price_raw, field_name="c")
         except DomainValidationError:
-            rejected[key] = ReasonCode.RAPID_INVALID_PRICE
+            rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_INVALID_PRICE))
             continue
         if price <= 0:
-            rejected[key] = ReasonCode.RAPID_INVALID_PRICE
+            rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_INVALID_PRICE))
             continue
         accepted.append(RapidPriceObservation(symbol, event_time, price, received_monotonic))
-    return RapidFrameResult(tuple(accepted), MappingProxyType(rejected))
+    return RapidFrameResult(tuple(accepted), tuple(rejected))

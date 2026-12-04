@@ -95,6 +95,8 @@ class Settings:
     rapid_ws_rotation_seconds: int = 82_200
     rapid_ws_rotation_jitter_seconds: int = 300
     rapid_ws_future_tolerance_seconds: int = 5
+    rapid_ws_invalid_storm_threshold: int = 20
+    rapid_ws_invalid_storm_window_seconds: int = 10
     rapid_ring_item_cap: int = 120
     rapid_confirmation_timeout_seconds: int = 10
     rapid_verification_deadline_seconds: int = 8
@@ -193,6 +195,13 @@ class Settings:
             rapid_ws_future_tolerance_seconds=integer(
                 "RAPID_WS_FUTURE_TOLERANCE_SECONDS", defaults.rapid_ws_future_tolerance_seconds
             ),
+            rapid_ws_invalid_storm_threshold=integer(
+                "RAPID_WS_INVALID_STORM_THRESHOLD", defaults.rapid_ws_invalid_storm_threshold
+            ),
+            rapid_ws_invalid_storm_window_seconds=integer(
+                "RAPID_WS_INVALID_STORM_WINDOW_SECONDS",
+                defaults.rapid_ws_invalid_storm_window_seconds,
+            ),
             rapid_ring_item_cap=integer("RAPID_RING_ITEM_CAP", defaults.rapid_ring_item_cap),
             rapid_confirmation_timeout_seconds=integer(
                 "RAPID_CONFIRMATION_TIMEOUT_SECONDS",
@@ -233,6 +242,8 @@ class Settings:
             "RAPID_WS_STALE_SECONDS": self.rapid_ws_stale_seconds,
             "RAPID_WS_ROTATION_SECONDS": self.rapid_ws_rotation_seconds,
             "RAPID_WS_FUTURE_TOLERANCE_SECONDS": self.rapid_ws_future_tolerance_seconds,
+            "RAPID_WS_INVALID_STORM_THRESHOLD": self.rapid_ws_invalid_storm_threshold,
+            "RAPID_WS_INVALID_STORM_WINDOW_SECONDS": self.rapid_ws_invalid_storm_window_seconds,
             "RAPID_RING_ITEM_CAP": self.rapid_ring_item_cap,
             "RAPID_CONFIRMATION_TIMEOUT_SECONDS": self.rapid_confirmation_timeout_seconds,
             "RAPID_VERIFICATION_DEADLINE_SECONDS": self.rapid_verification_deadline_seconds,

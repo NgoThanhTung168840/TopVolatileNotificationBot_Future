@@ -6,12 +6,14 @@ import asyncio
 import contextlib
 import random
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
 from websockets.asyncio.client import connect as WebSocketConnect
 
+from .domain import ReasonCode
 from .endpoints import is_allowed_rapid_ws_url
 from .rapid_event_parser import RapidFrameError, RapidFrameResult, parse_rapid_frame
 
@@ -52,7 +54,8 @@ class WebsocketsConnector:
             connection.request is None
             or str(connection.request.path) != "/market/ws/!miniTicker@arr"
         ):
-            await connection.close()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(connection.close(), timeout=5)
             raise RuntimeError("redirected WebSocket path rejected")
         return connection
 
@@ -67,6 +70,7 @@ class RapidWsCounters:
     pongs: int = 0
     stale_disconnects: int = 0
     rotations: int = 0
+    invalid_storms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +80,7 @@ class RapidWsHealth:
     ready: bool
     degraded: bool
     generation: int
+    reason: ReasonCode | None
     counters: RapidWsCounters
 
 
@@ -97,7 +102,12 @@ class RapidWsClient:
         rotation_seconds: float = 82_200,
         rotation_jitter_seconds: float = 300,
         future_tolerance_ms: int = 5_000,
+        invalid_storm_threshold: int = 20,
+        invalid_storm_window_seconds: float = 10,
+        healthy_reset_seconds: float = 60,
+        close_timeout_seconds: float = 5,
         random_value: Callable[[], float] = random.random,
+        on_backoff: Callable[[float], None] = lambda _delay: None,
     ) -> None:
         if not is_allowed_rapid_ws_url(url):
             raise ValueError("rapid WebSocket URL is not allowlisted")
@@ -115,6 +125,11 @@ class RapidWsClient:
             rotation_jitter_seconds,
         )
         self._future_tolerance_ms, self._random = future_tolerance_ms, random_value
+        self._storm_threshold = invalid_storm_threshold
+        self._storm_window = invalid_storm_window_seconds
+        self._healthy_reset = healthy_reset_seconds
+        self._close_timeout = close_timeout_seconds
+        self._on_backoff = on_backoff
         self._stop = asyncio.Event()
         self._active: RapidConnection | None = None
         self._task: asyncio.Task[None] | None = None
@@ -122,6 +137,7 @@ class RapidWsClient:
         self._ready = False
         self._degraded = False
         self._generation = 0
+        self._health_reason: ReasonCode | None = None
         self.counters = RapidWsCounters()
 
     def health_snapshot(self) -> RapidWsHealth:
@@ -131,6 +147,7 @@ class RapidWsClient:
             self._ready,
             self._degraded,
             self._generation,
+            self._health_reason,
             replace(self.counters),
         )
 
@@ -149,9 +166,9 @@ class RapidWsClient:
                     self.counters.connections += 1
                     self._generation += 1
                     self._on_generation_reset(self._generation)
-                    self._ready, self._degraded = True, False
-                    await self._session(connection)
-                    delay = self._backoff_min
+                    self._ready, self._degraded, self._health_reason = True, False, None
+                    if await self._session(connection):
+                        delay = self._backoff_min
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -162,21 +179,24 @@ class RapidWsClient:
                     break
                 self.counters.reconnects += 1
                 jitter = 1 + self._jitter * ((self._random() * 2) - 1)
-                await self._wait_or_stop(max(0, delay * jitter))
+                actual_delay = max(0, delay * jitter)
+                self._on_backoff(actual_delay)
+                await self._wait_or_stop(actual_delay)
                 delay = min(self._backoff_max, delay * 2)
         finally:
             self._ready = False
             self._running = False
             await self._close_active()
 
-    async def _session(self, connection: RapidConnection) -> None:
+    async def _session(self, connection: RapidConnection) -> bool:
         started = self._monotonic()
         rotation_at = started + self._rotation - self._rotation_jitter * self._random()
+        invalid_times: deque[float] = deque()
         while not self._stop.is_set():
             remaining_rotation = rotation_at - self._monotonic()
             if remaining_rotation <= 0:
                 self.counters.rotations += 1
-                return
+                return True
             try:
                 frame = await asyncio.wait_for(
                     connection.recv(), timeout=min(self._stale, remaining_rotation)
@@ -184,7 +204,7 @@ class RapidWsClient:
             except TimeoutError:
                 if self._monotonic() >= rotation_at:
                     self.counters.rotations += 1
-                    return
+                    return True
                 try:
                     pong_waiter = await connection.ping()
                     await asyncio.wait_for(pong_waiter, timeout=self._stale)
@@ -194,7 +214,7 @@ class RapidWsClient:
                     raise
                 except Exception:
                     self.counters.stale_disconnects += 1
-                    return
+                    return self._monotonic() - started >= self._healthy_reset
             try:
                 result = parse_rapid_frame(
                     frame,
@@ -205,10 +225,28 @@ class RapidWsClient:
                 )
             except RapidFrameError:
                 self.counters.invalid_frames += 1
+                invalid_times.append(self._monotonic())
+                if self._storm_detected(invalid_times):
+                    return False
                 continue
             self.counters.valid_events += len(result.accepted)
             self.counters.invalid_records += len(result.rejected)
+            invalid_times.extend([self._monotonic()] * len(result.rejected))
             await self._on_frame(result)
+            if self._storm_detected(invalid_times):
+                return False
+        return self._monotonic() - started >= self._healthy_reset
+
+    def _storm_detected(self, invalid_times: deque[float]) -> bool:
+        cutoff = self._monotonic() - self._storm_window
+        while invalid_times and invalid_times[0] < cutoff:
+            invalid_times.popleft()
+        if len(invalid_times) < self._storm_threshold:
+            return False
+        self.counters.invalid_storms += 1
+        self._ready, self._degraded = False, True
+        self._health_reason = ReasonCode.RAPID_INVALID_STORM
+        return True
 
     async def _wait_or_stop(self, delay: float) -> None:
         with contextlib.suppress(TimeoutError):
@@ -218,20 +256,18 @@ class RapidWsClient:
         connection, self._active = self._active, None
         if connection is not None:
             with contextlib.suppress(Exception):
-                await connection.close()
+                await asyncio.wait_for(connection.close(), timeout=self._close_timeout)
 
     async def shutdown(self, timeout_seconds: float = 10) -> None:
         self._stop.set()
-        await self._close_active()
         if self._task is not None:
             task, self._task = self._task, None
             task.cancel()
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(task, return_exceptions=True), timeout=timeout_seconds
-                )
-            except TimeoutError:
-                await asyncio.gather(task, return_exceptions=True)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), timeout=timeout_seconds)
+        else:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._close_active(), timeout=timeout_seconds)
 
 
 class RapidWsSubsystem:
@@ -243,7 +279,7 @@ class RapidWsSubsystem:
     def health_snapshot(self) -> RapidWsHealth:
         if self.enabled:
             return self.client.health_snapshot()
-        return RapidWsHealth(False, False, False, False, 0, RapidWsCounters())
+        return RapidWsHealth(False, False, False, False, 0, None, RapidWsCounters())
 
     async def start(self) -> None:
         if self.enabled:
