@@ -303,54 +303,63 @@ class TrendRuntime:
     async def _worker(self) -> None:
         while not self._stop.is_set():
             self._wake.clear()
-            lease = self._queue.lease()
-            if lease is None:
+            if len(self._queue) == 0:
                 if len(self._queue) == 0:
                     await self._wake.wait()
                 continue
-            try:
-                async with self._arbiter.background_slot() as allowed:
-                    if not allowed:
-                        self._queue.release(lease)
-                        await asyncio.sleep(0)
-                        continue
-                    result = await asyncio.wait_for(
-                        self._verifier.verify(lease.candidate), self._deadline
-                    )
-                if result.verification is None or not self._queue.is_current(lease):
-                    self._counters = replace(self._counters, rejected=self._counters.rejected + 1)
-                    self._queue.complete(lease)
-                    continue
-                self._counters = replace(self._counters, verified=self._counters.verified + 1)
-                if not await self._rate.reserve():
-                    self._queue.complete(lease)
-                    continue
-                if (
-                    self._buffers.generation != lease.candidate.generation
-                    or not self._queue.is_current(lease)
-                ):
-                    self._queue.complete(lease)
-                    continue
-                expected = self._states.get(lease.candidate.symbol, lease.candidate.generation)
-                projected = advance_lifecycle(
-                    expected,
-                    TrendEvidence(
-                        lease.candidate.direction, lease.candidate.score, lease.candidate.generation
-                    ),
-                    self._policy,
+            await self.process_one()
+
+    async def process_one(self, *, enforce_timeout: bool = True) -> bool:
+        """Process one queued candidate; the non-timeout path enables deterministic tests."""
+        lease = self._queue.lease()
+        if lease is None:
+            return False
+        try:
+            async with self._arbiter.background_slot() as allowed:
+                if not allowed:
+                    self._queue.release(lease)
+                    return False
+                verification = self._verifier.verify(lease.candidate)
+                result = (
+                    await asyncio.wait_for(verification, self._deadline)
+                    if enforce_timeout
+                    else await verification
                 )
-                delivery = await self._sender.send(
-                    render_trend_alert(result.verification),
-                    deadline=BatchDeadline.after(self._deadline),
-                )
-                if commit_trend_delivery(
-                    delivery, state=self._states, expected=expected, projected=projected
-                ):
-                    self._counters = replace(self._counters, delivered=self._counters.delivered + 1)
-                self._queue.complete(lease)
-            except asyncio.CancelledError:
-                self._queue.release(lease)
-                raise
-            except Exception:
+            if result.verification is None or not self._queue.is_current(lease):
                 self._counters = replace(self._counters, rejected=self._counters.rejected + 1)
                 self._queue.complete(lease)
+                return True
+            self._counters = replace(self._counters, verified=self._counters.verified + 1)
+            if not await self._rate.reserve():
+                self._queue.complete(lease)
+                return True
+            if self._buffers.generation != lease.candidate.generation or not self._queue.is_current(
+                lease
+            ):
+                self._queue.complete(lease)
+                return True
+            expected = self._states.get(lease.candidate.symbol, lease.candidate.generation)
+            projected = advance_lifecycle(
+                expected,
+                TrendEvidence(
+                    lease.candidate.direction, lease.candidate.score, lease.candidate.generation
+                ),
+                self._policy,
+            )
+            delivery = await self._sender.send(
+                render_trend_alert(result.verification),
+                deadline=BatchDeadline.after(self._deadline),
+            )
+            if commit_trend_delivery(
+                delivery, state=self._states, expected=expected, projected=projected
+            ):
+                self._counters = replace(self._counters, delivered=self._counters.delivered + 1)
+            self._queue.complete(lease)
+            return True
+        except asyncio.CancelledError:
+            self._queue.release(lease)
+            raise
+        except Exception:
+            self._counters = replace(self._counters, rejected=self._counters.rejected + 1)
+            self._queue.complete(lease)
+            return True
