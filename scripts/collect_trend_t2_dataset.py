@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 import time
 from decimal import Decimal
@@ -15,6 +16,7 @@ from top_futures_notification_bot.binance_http import (
     HttpxTransport,
 )
 from top_futures_notification_bot.trend_dataset_collector import (
+    CollectionCycle,
     CollectorPlan,
     T2DatasetWriter,
     T2ExecutionCollector,
@@ -59,13 +61,31 @@ async def collect(args: argparse.Namespace) -> Path:
             symbols=symbols,
             plan=plan,
         )
-        await T2ExecutionCollector(client=client, symbols=symbols, plan=plan).run(writer)
+        print(
+            f"collector started: symbols={len(symbols)} duration={seconds}s output={writer.root}",
+            flush=True,
+        )
+
+        def progress(number: int, cycle: CollectionCycle) -> None:
+            execution_rows = len(cycle.execution_rows)
+            rejected = len(cycle.rejected)
+            evaluated = cycle.evaluation_time_ms
+            print(
+                f"cycle={number} evaluation_time_ms={evaluated} "
+                f"execution={execution_rows} rejected={rejected}",
+                flush=True,
+            )
+
+        await T2ExecutionCollector(client=client, symbols=symbols, plan=plan).run(
+            writer, on_cycle=progress
+        )
         return writer.finalize(status="COMPLETE", ended_at_ms=time.time_ns() // 1_000_000)
-    except (KeyboardInterrupt, asyncio.CancelledError):
+    except asyncio.CancelledError:
         if writer is None:
             raise
-        writer.finalize(status="INTERRUPTED", ended_at_ms=time.time_ns() // 1_000_000)
-        raise
+        return writer.finalize(
+            status="INTERRUPTED", ended_at_ms=time.time_ns() // 1_000_000
+        )
     except BaseException as exc:
         if writer is not None:
             writer.finalize(
@@ -81,11 +101,15 @@ async def collect(args: argparse.Namespace) -> Path:
 def main() -> int:
     try:
         manifest = asyncio.run(collect(parse_args()))
+    except KeyboardInterrupt:
+        print("collector interrupted before dataset initialization", file=sys.stderr)
+        return 130
     except (ValueError, RuntimeError) as exc:
         print(f"collector failed: {exc}", file=sys.stderr)
         return 2
     print(manifest)
-    return 0
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    return 0 if payload["status"] == "COMPLETE" else 130
 
 
 if __name__ == "__main__":

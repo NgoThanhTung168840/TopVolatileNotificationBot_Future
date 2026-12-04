@@ -382,11 +382,22 @@ class T2ExecutionCollector:
             rejected,
         )
 
-    async def run(self, writer: T2DatasetWriter) -> None:
+    async def run(
+        self,
+        writer: T2DatasetWriter,
+        *,
+        on_cycle: Callable[[int, CollectionCycle], None] | None = None,
+    ) -> None:
         start = time.monotonic()
+        cycle_count = 0
         while time.monotonic() - start < self._plan.duration_seconds:
             cycle_started = time.monotonic()
-            writer.append(await self.collect_cycle())
+            async with asyncio.timeout(self._plan.request_deadline_seconds + 5):
+                cycle = await self.collect_cycle()
+            writer.append(cycle)
+            cycle_count += 1
+            if on_cycle is not None:
+                on_cycle(cycle_count, cycle)
             interval_remaining = self._plan.interval_seconds - (time.monotonic() - cycle_started)
             run_remaining = self._plan.duration_seconds - (time.monotonic() - start)
             sleep_for = min(interval_remaining, run_remaining)
