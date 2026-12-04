@@ -1,4 +1,4 @@
-"""Collect a bounded public 24-hour T2.1 calibration dataset."""
+"""Collect a bounded public six-hour T2.1 calibration dataset."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from top_futures_notification_bot.weight import RequestWeightGovernor
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hours", type=float, default=24.0)
+    parser.add_argument("--hours", type=float, default=6.0)
     parser.add_argument("--symbols", type=int, default=20)
     parser.add_argument("--output-root", type=Path, default=Path(".t2-data"))
     return parser.parse_args()
@@ -36,8 +36,8 @@ def parse_args() -> argparse.Namespace:
 
 async def collect(args: argparse.Namespace) -> Path:
     seconds = round(args.hours * 3600)
-    if not 1 <= seconds <= 24 * 3600:
-        raise ValueError("--hours must be positive and no greater than 24")
+    if not 1 <= seconds <= 6 * 3600:
+        raise ValueError("--hours must be positive and no greater than 6")
     plan = CollectorPlan(duration_seconds=seconds, symbol_count=args.symbols)
     transport = HttpxTransport(
         base_url="https://fapi.binance.com", timeout_seconds=5, concurrency=8

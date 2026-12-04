@@ -1,4 +1,4 @@
-"""Bounded 24-hour public Binance dataset collector for T2 calibration.
+"""Bounded six-hour public Binance dataset collector for T2 calibration.
 
 The collector is deliberately independent from the five-minute report runtime.  It
 uses only allow-listed public REST routes and writes append-only JSONL plus a
@@ -26,7 +26,7 @@ from .universe import parse_exchange_info
 
 MINUTE_MS = 60_000
 WARMUP_CANDLES = 75
-DEFAULT_DURATION_SECONDS = 24 * 60 * 60
+DEFAULT_DURATION_SECONDS = 6 * 60 * 60
 DEFAULT_SYMBOL_COUNT = 20
 _SUPPORTED_SYMBOL = re.compile(r"^[A-Z0-9_]{2,40}$")
 
@@ -53,6 +53,8 @@ class CollectorPlan:
             raise ValueError("collector plan values must be positive integers")
         if self.symbol_count < 20:
             raise ValueError("T2.1 requires at least 20 symbols")
+        if self.duration_seconds > DEFAULT_DURATION_SECONDS:
+            raise ValueError("T2.1 duration cannot exceed six hours")
         if self.interval_seconds < 60:
             raise ValueError("collection interval cannot be shorter than one minute")
 
@@ -407,7 +409,7 @@ class T2ExecutionCollector:
 
 def default_run_directory(base: Path, *, now: datetime | None = None) -> Path:
     timestamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
-    return base / f"t2-24h-{timestamp}"
+    return base / f"t2-6h-{timestamp}"
 
 
 def _index_payload(payload: Any, name: str) -> dict[str, Mapping[str, Any]]:

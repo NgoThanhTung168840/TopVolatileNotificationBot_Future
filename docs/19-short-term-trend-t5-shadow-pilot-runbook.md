@@ -23,9 +23,9 @@ Trạng thái hiện tại: **NOT_RUN / PRODUCTION NO-GO**
 - Shadow flag tách production-send flag và fail-closed.
 - Không secret/raw history/reviewer packet được commit.
 
-### G2 — Shadow 24 giờ thật
+### G2 — Shadow 6 giờ thật
 
-- Ít nhất 24 giờ wall-clock trên tối thiểu 20 symbol.
+- Ít nhất 6 giờ wall-clock liên tục trên tối thiểu 20 symbol.
 - Ghi aggregate counter, latency histogram, candidate/confirmed/veto counts và resource headroom, không raw ticks.
 - Periodic control/joint không có behavioral difference.
 - Không thay thế bằng replay nhanh hoặc fake clock.
@@ -93,7 +93,7 @@ Rollback đạt khi periodic trở về control-equivalent, trend runtime không
 
 ## 7. Trạng thái hiện tại
 
-Chưa có shadow 24h, 30 live reconciliation, Telegram canary hoặc pilot 3–7 ngày; production là **NO-GO**.
+Chưa có shadow 6h, 30 live reconciliation, Telegram canary hoặc pilot 3–7 ngày; production là **NO-GO**.
 
 ## 8. Quy trình tạo evidence bằng tooling
 
@@ -111,7 +111,7 @@ replay/fixture thành live evidence.
 5. Kiểm tra `production_decision`. Chỉ `GO` khi cả bảy gate `PASS`; tuy vậy việc deploy/bật
    flag vẫn là thao tác riêng cần owner duyệt. Tool không thay đổi config hoặc gửi Telegram.
 
-Các giới hạn được kiểm tra tự động: shadow thật >=24 giờ và >=20 symbol, periodic difference
+Các giới hạn được kiểm tra tự động: shadow thật >=6 giờ và >=20 symbol, periodic difference
 bằng 0; reconciliation >=30 mẫu có UP/DOWN/rejected spike-chop và dual review đầy đủ; pilot
 thật từ 3 đến 7 ngày; G1-G5 phải PASS trước pilot và G1-G6 phải PASS trước owner approval.
 

@@ -1,11 +1,11 @@
 {
-  "schema_version": "trend-t5-evidence-v1",
+  "schema_version": "trend-t5-evidence-v2",
   "commit_sha": "0000000000000000000000000000000000000000",
   "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
   "production_decision": "NO_GO",
   "gates": [
     {"id": "G1_REPOSITORY", "status": "BLOCKED", "artifact_sha256": null, "reviewer": null, "notes": "T1-T4 infrastructure integrated, but T2 has no approved serialized frozen scorer and T4 production composition remains unavailable."},
-    {"id": "G2_SHADOW_24H", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires 24 real wall-clock hours."},
+    {"id": "G2_SHADOW_6H", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires 6 continuous real wall-clock hours."},
     {"id": "G3_LIVE_RECONCILIATION", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires at least 30 live reviewed candidates."},
     {"id": "G4_TELEGRAM_CANARY", "status": "BLOCKED", "artifact_sha256": null, "reviewer": null, "notes": "Test-chat token and explicit approval not supplied."},
     {"id": "G5_FAULT_ROLLBACK", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires integrated T4 runtime."},

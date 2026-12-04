@@ -140,6 +140,7 @@ Duyệt tài liệu không tự động cho phép Telegram production; cổng đ
 - [ ] Production thresholds đã được calibration và duyệt.
 - [x] Metric target T0/T2 đã duyệt: precision tổng >=80%, từng chiều >=75%, spike rejection >=90%, P90 delay <=5 phút và target <=12 alerts/giờ.
 - [x] T0-Contract đã duyệt: closed 1m confirmation, warm-up 75, windows 5/10/15, feature formulas và no production threshold trong T1.
+- [x] T2.1 dataset và T5 shadow dùng 6 giờ liên tục trên tối thiểu 20 symbol; kết quả được ghi rõ là validation giới hạn.
 
 Đặc tả hiện hành: [14-short-term-trend-business-requirements.md](14-short-term-trend-business-requirements.md).
 

@@ -162,7 +162,7 @@ def test_complete_typed_evidence_can_pass() -> None:
     assert result["production_decision"] == "GO"
     assert [gate["id"] for gate in result["gates"]] == [
         "G1_REPOSITORY",
-        "G2_SHADOW_24H",
+        "G2_SHADOW_6H",
         "G3_LIVE_RECONCILIATION",
         "G4_TELEGRAM_CANARY",
         "G5_FAULT_ROLLBACK",
@@ -223,13 +223,21 @@ def test_shadow_rejects_gap_overlap_and_duplicate_identity(
         summarize_shadow(segments)
 
 
-def test_shadow_accepts_exact_continuous_24h_boundary() -> None:
+def test_shadow_accepts_exact_continuous_6h_boundary() -> None:
     inputs = passing_inputs()
     inputs["shadow"]["segments"] = [
-        segment("a", "2026-12-01T00:00:00Z", "2026-12-01T12:00:00Z"),
-        segment("b", "2026-12-01T12:00:00Z", "2026-12-02T00:00:00Z"),
+        segment("a", "2026-12-01T00:00:00Z", "2026-12-01T03:00:00Z"),
+        segment("b", "2026-12-01T03:00:00Z", "2026-12-01T06:00:00Z"),
     ]
     assert evaluate_gates(**inputs)["gates"][1]["status"] == "PASS"
+
+
+def test_shadow_rejects_below_six_hour_boundary() -> None:
+    inputs = passing_inputs()
+    inputs["shadow"]["segments"] = [
+        segment("short", "2026-12-01T00:00:00Z", "2026-12-01T05:59:59Z")
+    ]
+    assert evaluate_gates(**inputs)["gates"][1]["status"] == "FAIL"
 
 
 def test_shadow_symbol_coverage_uses_minimum_across_every_segment() -> None:

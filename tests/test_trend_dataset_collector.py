@@ -70,10 +70,12 @@ def klines(evaluation: int) -> list[list[object]]:
 
 
 def test_plan_and_minute_contracts_are_strict() -> None:
-    assert CollectorPlan().duration_seconds == 86_400
+    assert CollectorPlan().duration_seconds == 21_600
     assert floor_closed_minute(120_999) == 120_000
     with pytest.raises(ValueError):
         CollectorPlan(symbol_count=19)
+    with pytest.raises(ValueError):
+        CollectorPlan(duration_seconds=21_601)
     with pytest.raises(ValueError):
         CollectorPlan(interval_seconds=59)
     with pytest.raises(ValueError):

@@ -114,7 +114,7 @@ Phương án an toàn:
 
 **Kiểm thử/cổng**
 
-- Tối thiểu 24 giờ shadow qua nhiều chế độ thị trường.
+- Tối thiểu 6 giờ shadow liên tục; đây là validation giới hạn và không đại diện nhiều market regime.
 - Review mẫu UP, DOWN, false positive, missed trend và spike rejection.
 - So sánh metric live với holdout; kiểm tra drift theo liquidity/volatility bucket.
 - Diễn tập rollback, WebSocket outage, REST throttling và Telegram ambiguity.

@@ -1,11 +1,11 @@
-# T2.1 — Thu dataset execution công khai trong 24 giờ
+# T2.1 — Thu dataset execution công khai trong 6 giờ
 
 ## Mục tiêu
 
 Thu dữ liệu causal cần thiết để chạy lại T2 calibration mà không ảnh hưởng bot báo cáo 5 phút.
 Collector là tiến trình độc lập, chỉ gọi public Binance USDⓈ-M Futures REST và không cần API key.
 
-Phạm vi được duyệt là **tối đa 24 giờ liên tục**. Kết quả chỉ là `24-hour limited
+Phạm vi được duyệt là **tối đa 6 giờ liên tục**. Kết quả chỉ là `6-hour limited
 validation`, không đại diện cho nhiều market regime.
 
 ## Dữ liệu
@@ -20,7 +20,7 @@ validation`, không đại diện cho nhiều market regime.
   thực sự được thu sau biên phút. Hai timestamp không được đồng nhất hoặc làm tròn ngược.
 - Không gọi endpoint tài khoản, lệnh hoặc endpoint cần chữ ký.
 
-Output mặc định nằm trong `.t2-data/t2-24h-<UTC>/` và không được Git theo dõi:
+Output mặc định nằm trong `.t2-data/t2-6h-<UTC>/` và không được Git theo dõi:
 
 - `candles.jsonl`: candle deduplicated theo `(symbol, open_time_ms)`.
 - `execution.jsonl`: một execution snapshot hợp lệ cho mỗi symbol/mỗi chu kỳ.
@@ -30,7 +30,7 @@ Output mặc định nằm trong `.t2-data/t2-24h-<UTC>/` và không được Gi
 ## Chạy collector
 
 ```powershell
-python scripts/collect_trend_t2_dataset.py --hours 24 --symbols 20
+python scripts/collect_trend_t2_dataset.py --hours 6 --symbols 20
 ```
 
 Có thể chạy smoke ngắn trước khi chạy thật:
@@ -45,7 +45,7 @@ dùng headroom 25%, retry hữu hạn và dừng fail-closed khi gặp ban/rate-
 ## Acceptance
 
 - `manifest.status == COMPLETE`.
-- Thời lượng quan sát xấp xỉ 24 giờ và không có gap chu kỳ không được giải trình.
+- Thời lượng quan sát xấp xỉ 6 giờ và không có gap chu kỳ không được giải trình.
 - Có đúng 20 symbol duy nhất.
 - Mỗi execution row tham chiếu đúng candle cuối đã đóng cùng evaluation time.
 - Hash của ba file JSONL khớp manifest.
@@ -53,3 +53,7 @@ dùng headroom 25%, retry hữu hạn và dừng fail-closed khi gặp ban/rate-
 
 Collector hoàn tất không tự chuyển T2 thành `GO`. Sau thu thập phải validate dataset, chia
 calibration/validation/holdout, fit CDF/buckets/veto/threshold và chạy causal replay.
+
+Contract T5 hiện cũng dùng cửa sổ shadow 6 giờ liên tục. Dù vậy, collector hoàn tất vẫn không tự
+chuyển production sang `GO`: reconciliation, canary, fault drill, pilot và owner approval còn là
+các gate độc lập.

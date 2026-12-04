@@ -15,7 +15,7 @@ RUNBOOK = ROOT / "docs/19-short-term-trend-t5-shadow-pilot-runbook.md"
 
 def test_t5_template_is_fail_closed_and_has_all_unique_gates() -> None:
     payload = json.loads(TEMPLATE.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == "trend-t5-evidence-v1"
+    assert payload["schema_version"] == "trend-t5-evidence-v2"
     assert payload["production_decision"] == "NO_GO"
     assert payload["commit_sha"] == "0" * 40
     assert payload["config_fingerprint"] == "0" * 64
@@ -36,7 +36,7 @@ def test_t5_schema_statuses_do_not_treat_blocked_as_pass() -> None:
     ordered = schema["properties"]["gates"]["prefixItems"]
     assert [item["allOf"][1]["properties"]["id"]["const"] for item in ordered] == [
         "G1_REPOSITORY",
-        "G2_SHADOW_24H",
+        "G2_SHADOW_6H",
         "G3_LIVE_RECONCILIATION",
         "G4_TELEGRAM_CANARY",
         "G5_FAULT_ROLLBACK",
@@ -96,6 +96,6 @@ def test_t5_runbook_requires_real_time_and_keeps_features_disabled() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
     assert "TREND_ALERT_ENABLED=false" in text
     assert "RAPID_MOVE_ENABLED=false" in text
-    assert "24 giờ wall-clock" in text
+    assert "6 giờ wall-clock" in text
     assert "Không thay thế bằng replay nhanh hoặc fake clock" in text
     assert "production là **NO-GO**" in text

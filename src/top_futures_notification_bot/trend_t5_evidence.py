@@ -17,11 +17,11 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, TypedDict
 
-SCHEMA_VERSION = "trend-t5-evidence-v1"
+SCHEMA_VERSION = "trend-t5-evidence-v2"
 STATUSES = frozenset({"NOT_RUN", "RUNNING", "PASS", "FAIL", "BLOCKED"})
 GATE_IDS = (
     "G1_REPOSITORY",
-    "G2_SHADOW_24H",
+    "G2_SHADOW_6H",
     "G3_LIVE_RECONCILIATION",
     "G4_TELEGRAM_CANARY",
     "G5_FAULT_ROLLBACK",
@@ -371,7 +371,7 @@ def evaluate_gates(
         eligible = (
             supplied.status == "PASS"
             and aggregate["live_wall_clock"] is True
-            and _finite(aggregate["duration_hours"], "duration_hours") >= 24
+            and _finite(aggregate["duration_hours"], "duration_hours") >= 6
             and _strict_int(aggregate["symbol_count"], "symbol_count") >= 20
             and aggregate["periodic_differences"] == 0
             and aggregate["dropped_frames"] == 0
