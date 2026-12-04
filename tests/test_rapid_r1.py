@@ -140,13 +140,23 @@ class RapidR1ParserTests(unittest.TestCase):
             with self.subTest(record=record):
                 self.assertEqual(self.parse([record]).rejected[0].reason, reason)
 
-    def test_r1_ws_01_duplicate_relevant_keeps_first_and_quarantines_duplicate(self) -> None:
+    def test_r1_ws_01_duplicate_relevant_records_are_preserved_for_r2(self) -> None:
         record = {"e": "24hrMiniTicker", "E": NOW, "s": "BTCUSDT", "c": "1"}
         result = self.parse([record, {**record, "c": "2"}])
-        self.assertEqual(len(result.accepted), 1)
+        self.assertEqual(len(result.accepted), 2)
         self.assertEqual(result.accepted[0].price, Decimal("1"))
-        self.assertEqual(result.rejected[0].index, 1)
-        self.assertEqual(result.rejected[0].reason, ReasonCode.RAPID_INVALID_RECORD)
+        self.assertEqual(result.accepted[1].price, Decimal("2"))
+        self.assertFalse(result.rejected)
+
+    def test_r1_ws_01_mixed_all_market_unknown_is_separate_from_malformed(self) -> None:
+        valid = {"e": "24hrMiniTicker", "E": NOW, "s": "BTCUSDT", "c": "1"}
+        unknown = {**valid, "s": "ETHUSDT"}
+        result = self.parse([unknown, valid, 1])
+        self.assertEqual([item.symbol for item in result.accepted], ["BTCUSDT"])
+        self.assertEqual(
+            [item.reason for item in result.rejected],
+            [ReasonCode.RAPID_UNKNOWN_SYMBOL, ReasonCode.RAPID_INVALID_RECORD],
+        )
 
     def test_r1_ws_01_rejections_are_per_record_and_never_overwritten(self) -> None:
         bad = {"e": "bad", "E": NOW, "s": "BTCUSDT", "c": "1"}
@@ -205,6 +215,28 @@ class FakeConnector:
         if self.fail:
             raise OSError("dns/tls/proxy/redirect failure")
         return self.connection
+
+
+class HealthyThenDisconnectConnection(FakeConnection):
+    def __init__(self, clock: list[float]) -> None:
+        super().__init__()
+        self.clock = clock
+
+    async def recv(self) -> str | bytes:
+        self.clock[0] += 61
+        raise OSError("remote close after healthy lifetime")
+
+
+class FailureHealthyConnector:
+    def __init__(self, healthy: RapidConnection) -> None:
+        self.calls = 0
+        self.healthy = healthy
+
+    async def connect(self, _url: str) -> RapidConnection:
+        self.calls += 1
+        if self.calls in {1, 2} or self.calls >= 4:
+            raise OSError("connect failed")
+        return self.healthy
 
 
 class RapidR1LifecycleTests(unittest.TestCase):
@@ -319,6 +351,7 @@ class RapidR1LifecycleTests(unittest.TestCase):
         await asyncio.sleep(0)
         await asyncio.wait_for(connect_client.shutdown(0.05), timeout=0.1)
         self.assertFalse(connect_client.health_snapshot().running)
+        self.assertFalse(any(task.get_name() == "rapid-ws-client" for task in asyncio.all_tasks()))
 
         connection = FakeConnection()
         connection.never_close = True
@@ -328,6 +361,7 @@ class RapidR1LifecycleTests(unittest.TestCase):
         await asyncio.wait_for(recv_client.shutdown(0.05), timeout=0.1)
         self.assertEqual(connection.close_calls, 1)
         self.assertIsNone(recv_client._task)
+        self.assertFalse(any(task.get_name() == "rapid-ws-client" for task in asyncio.all_tasks()))
 
     def test_r1_ws_storm_boundary_reconnects_and_counts_every_record(self) -> None:
         asyncio.run(self._storm_boundary())
@@ -353,6 +387,23 @@ class RapidR1LifecycleTests(unittest.TestCase):
         self.assertEqual(reason, ReasonCode.RAPID_INVALID_STORM)
         self.assertEqual(delays[0], 0.01)
 
+    def test_r1_ws_unknown_symbols_do_not_contribute_to_invalid_storm(self) -> None:
+        asyncio.run(self._unknown_not_storm())
+
+    async def _unknown_not_storm(self) -> None:
+        connection = FakeConnection()
+        unknown = {"e": "24hrMiniTicker", "E": NOW, "s": "ETHUSDT", "c": "1"}
+        await connection.frames.put(json.dumps([unknown, unknown, unknown, unknown]))
+        client = self.client(FakeConnector(connection), stale=10, storm_threshold=4)
+        await client.start()
+        for _ in range(10):
+            if client.counters.invalid_records >= 4:
+                break
+            await asyncio.sleep(0.001)
+        self.assertEqual(client.counters.invalid_records, 4)
+        self.assertEqual(client.counters.invalid_storms, 0)
+        await client.shutdown(0.1)
+
     def test_r1_ws_failure_backoff_is_exponential_bounded_with_jitter(self) -> None:
         asyncio.run(self._backoff_policy())
 
@@ -366,3 +417,37 @@ class RapidR1LifecycleTests(unittest.TestCase):
             await asyncio.sleep(0.001)
         await client.shutdown(0.1)
         self.assertEqual(delays[:4], [0.01, 0.02, 0.02, 0.02])
+
+    def test_r1_ws_long_healthy_remote_disconnect_resets_backoff_to_minimum(self) -> None:
+        asyncio.run(self._healthy_reset())
+
+    async def _healthy_reset(self) -> None:
+        clock = [0.0]
+        delays: list[float] = []
+        connection = HealthyThenDisconnectConnection(clock)
+
+        async def consume(_result: RapidFrameResult) -> None:
+            return None
+
+        client = RapidWsClient(
+            connector=FailureHealthyConnector(connection),
+            url=BINANCE_RAPID_WS_URL,
+            universe=lambda: frozenset({"BTCUSDT"}),
+            on_frame=consume,
+            on_generation_reset=lambda _generation: None,
+            monotonic=lambda: clock[0],
+            reconnect_min_seconds=0.001,
+            reconnect_max_seconds=0.01,
+            reconnect_jitter=0,
+            rotation_seconds=1000,
+            rotation_jitter_seconds=0,
+            healthy_reset_seconds=60,
+            on_backoff=delays.append,
+        )
+        await client.start()
+        for _ in range(100):
+            if len(delays) >= 3:
+                break
+            await asyncio.sleep(0.001)
+        await client.shutdown(0.1)
+        self.assertEqual(delays[:3], [0.001, 0.002, 0.001])

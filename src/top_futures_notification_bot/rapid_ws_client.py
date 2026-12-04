@@ -9,6 +9,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from websockets.asyncio.client import connect as WebSocketConnect
@@ -82,6 +83,24 @@ class RapidWsHealth:
     generation: int
     reason: ReasonCode | None
     counters: RapidWsCounters
+
+
+class SessionEnd(StrEnum):
+    STOPPED = "STOPPED"
+    ROTATED = "ROTATED"
+    STALE = "STALE"
+    REMOTE_ERROR = "REMOTE_ERROR"
+    INVALID_STORM = "INVALID_STORM"
+
+
+@dataclass(frozen=True, slots=True)
+class SessionOutcome:
+    end: SessionEnd
+    duration_seconds: float
+
+    @property
+    def planned_rotation(self) -> bool:
+        return self.end is SessionEnd.ROTATED
 
 
 class RapidWsClient:
@@ -167,7 +186,8 @@ class RapidWsClient:
                     self._generation += 1
                     self._on_generation_reset(self._generation)
                     self._ready, self._degraded, self._health_reason = True, False, None
-                    if await self._session(connection):
+                    outcome = await self._session(connection)
+                    if outcome.planned_rotation or outcome.duration_seconds >= self._healthy_reset:
                         delay = self._backoff_min
                 except asyncio.CancelledError:
                     raise
@@ -188,54 +208,71 @@ class RapidWsClient:
             self._running = False
             await self._close_active()
 
-    async def _session(self, connection: RapidConnection) -> bool:
+    async def _session(self, connection: RapidConnection) -> SessionOutcome:
         started = self._monotonic()
         rotation_at = started + self._rotation - self._rotation_jitter * self._random()
         invalid_times: deque[float] = deque()
-        while not self._stop.is_set():
-            remaining_rotation = rotation_at - self._monotonic()
-            if remaining_rotation <= 0:
-                self.counters.rotations += 1
-                return True
-            try:
-                frame = await asyncio.wait_for(
-                    connection.recv(), timeout=min(self._stale, remaining_rotation)
-                )
-            except TimeoutError:
-                if self._monotonic() >= rotation_at:
+        try:
+            while not self._stop.is_set():
+                remaining_rotation = rotation_at - self._monotonic()
+                if remaining_rotation <= 0:
                     self.counters.rotations += 1
-                    return True
+                    return self._session_outcome(SessionEnd.ROTATED, started)
                 try:
-                    pong_waiter = await connection.ping()
-                    await asyncio.wait_for(pong_waiter, timeout=self._stale)
-                    self.counters.pongs += 1
+                    frame = await asyncio.wait_for(
+                        connection.recv(), timeout=min(self._stale, remaining_rotation)
+                    )
+                except TimeoutError:
+                    if self._monotonic() >= rotation_at:
+                        self.counters.rotations += 1
+                        return self._session_outcome(SessionEnd.ROTATED, started)
+                    try:
+                        pong_waiter = await connection.ping()
+                        await asyncio.wait_for(pong_waiter, timeout=self._stale)
+                        self.counters.pongs += 1
+                        continue
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        self.counters.stale_disconnects += 1
+                        return self._session_outcome(SessionEnd.STALE, started)
+                try:
+                    result = parse_rapid_frame(
+                        frame,
+                        universe=self._universe(),
+                        received_monotonic=self._monotonic(),
+                        now_ms=self._now_ms(),
+                        future_tolerance_ms=self._future_tolerance_ms,
+                    )
+                except RapidFrameError:
+                    self.counters.invalid_frames += 1
+                    invalid_times.append(self._monotonic())
+                    if self._storm_detected(invalid_times):
+                        return self._session_outcome(SessionEnd.INVALID_STORM, started)
                     continue
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    self.counters.stale_disconnects += 1
-                    return self._monotonic() - started >= self._healthy_reset
-            try:
-                result = parse_rapid_frame(
-                    frame,
-                    universe=self._universe(),
-                    received_monotonic=self._monotonic(),
-                    now_ms=self._now_ms(),
-                    future_tolerance_ms=self._future_tolerance_ms,
+                self.counters.valid_events += len(result.accepted)
+                self.counters.invalid_records += len(result.rejected)
+                storm_rejections = sum(
+                    rejection.reason
+                    in {
+                        ReasonCode.RAPID_INVALID_RECORD,
+                        ReasonCode.RAPID_INVALID_PRICE,
+                        ReasonCode.RAPID_INVALID_EVENT_TIME,
+                    }
+                    for rejection in result.rejected
                 )
-            except RapidFrameError:
-                self.counters.invalid_frames += 1
-                invalid_times.append(self._monotonic())
+                invalid_times.extend([self._monotonic()] * storm_rejections)
+                await self._on_frame(result)
                 if self._storm_detected(invalid_times):
-                    return False
-                continue
-            self.counters.valid_events += len(result.accepted)
-            self.counters.invalid_records += len(result.rejected)
-            invalid_times.extend([self._monotonic()] * len(result.rejected))
-            await self._on_frame(result)
-            if self._storm_detected(invalid_times):
-                return False
-        return self._monotonic() - started >= self._healthy_reset
+                    return self._session_outcome(SessionEnd.INVALID_STORM, started)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return self._session_outcome(SessionEnd.REMOTE_ERROR, started)
+        return self._session_outcome(SessionEnd.STOPPED, started)
+
+    def _session_outcome(self, end: SessionEnd, started: float) -> SessionOutcome:
+        return SessionOutcome(end, max(0, self._monotonic() - started))
 
     def _storm_detected(self, invalid_times: deque[float]) -> bool:
         cutoff = self._monotonic() - self._storm_window
@@ -260,14 +297,19 @@ class RapidWsClient:
 
     async def shutdown(self, timeout_seconds: float = 10) -> None:
         self._stop.set()
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
         if self._task is not None:
-            task, self._task = self._task, None
+            task = self._task
             task.cancel()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(task), timeout=timeout_seconds)
+            remaining = max(0, deadline - asyncio.get_running_loop().time())
+            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(task, timeout=remaining)
+            if task.done():
+                self._task = None
         else:
+            remaining = max(0, deadline - asyncio.get_running_loop().time())
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._close_active(), timeout=timeout_seconds)
+                await asyncio.wait_for(self._close_active(), timeout=remaining)
 
 
 class RapidWsSubsystem:

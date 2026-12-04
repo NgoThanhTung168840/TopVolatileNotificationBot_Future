@@ -76,7 +76,6 @@ def parse_rapid_frame(
 
     accepted: list[RapidPriceObservation] = []
     rejected: list[RapidRecordRejection] = []
-    seen_relevant: set[str] = set()
     for index, raw in enumerate(payload):
         if not isinstance(raw, dict):
             rejected.append(RapidRecordRejection(index, None, ReasonCode.RAPID_INVALID_RECORD))
@@ -88,10 +87,6 @@ def parse_rapid_frame(
         if symbol not in universe:
             rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_UNKNOWN_SYMBOL))
             continue
-        if symbol in seen_relevant:
-            rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_INVALID_RECORD))
-            continue
-        seen_relevant.add(symbol)
         if raw.get("e") != "24hrMiniTicker":
             rejected.append(RapidRecordRejection(index, symbol, ReasonCode.RAPID_INVALID_RECORD))
             continue
