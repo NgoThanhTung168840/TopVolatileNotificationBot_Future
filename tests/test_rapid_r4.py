@@ -4,6 +4,7 @@ import asyncio
 import gc
 import inspect
 import io
+import json
 import statistics
 import time
 import tracemalloc
@@ -47,6 +48,8 @@ from top_futures_notification_bot.rapid_alerting import (
     SerializedSender,
 )
 from top_futures_notification_bot.rapid_detection import (
+    RapidConfirmationTracker,
+    RapidDetectionEngine,
     RapidDirection,
     RapidLevel,
     RapidPendingEvent,
@@ -108,6 +111,41 @@ def universe_provider(symbol: str) -> Callable[[], frozenset[str]]:
 
 def generation_provider(value: list[int]) -> Callable[[], int]:
     return lambda: value[0]
+
+
+def mini_ticker_frame(event_time_ms: int, price: str) -> str:
+    return json.dumps(
+        [
+            {
+                "e": "24hrMiniTicker",
+                "E": event_time_ms,
+                "s": "BTCUSDT",
+                "c": price,
+            }
+        ]
+    )
+
+
+def ws_pipeline_handlers(
+    engine: RapidDetectionEngine,
+    queue: RapidPendingQueue,
+    generations: list[int],
+) -> tuple[
+    Callable[[RapidFrameResult], Awaitable[None]],
+    Callable[[int], None],
+]:
+    async def on_frame(frame: RapidFrameResult) -> None:
+        for item in frame.accepted:
+            detected = engine.process(item)
+            if detected.pending is not None:
+                queue.offer(detected.pending)
+
+    def reset_generation(generation: int) -> None:
+        generations.append(generation)
+        engine.reset_generation()
+        queue.invalidate_all()
+
+    return on_frame, reset_generation
 
 
 class RaisingSource:
@@ -215,6 +253,19 @@ class BlockingFailureSender:
             self.ambiguous,
             "AMBIGUOUS_TIMEOUT" if self.ambiguous else "TELEGRAM_429",
         )
+
+
+class BlockingSuccessSender:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
+        self.calls += 1
+        self.started.set()
+        await self.release.wait()
+        return DeliveryResult(True, len(parts), len(parts))
 
 
 class StormConnection(RapidConnection):
@@ -583,6 +634,57 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
             await coordinator.shutdown()
             await client.aclose()
 
+    async def test_r4_flt_success_during_reset_commits_sent_claim_once(self) -> None:
+        event = pending(1)
+        generation = [1]
+        queue = RapidPendingQueue()
+        queue.offer(event)
+        sender = BlockingSuccessSender()
+        state = RapidStateStore()
+        client = BinanceHttpClient(
+            transport=ProductionFakeTransport(event.symbol),
+            governor=RequestWeightGovernor(
+                limit=2400,
+                headroom=Decimal("0.25"),
+                monotonic=time.monotonic,
+                epoch_seconds=time.time,
+            ),
+            max_retries=0,
+            circuit=IpBanCircuit(),
+            request_timeout_seconds=1,
+        )
+        coordinator = RapidCoordinator(
+            enabled=True,
+            dry_run=False,
+            queue=queue,
+            verifier=RapidRestVerifier(
+                source=ProductionRapidVerificationSource(client),
+                universe=universe_provider(event.symbol),
+                now_ms=lambda: NOW,
+                current_generation=generation_provider(generation),
+            ),
+            sender=sender,
+            state=state,
+            arbiter=ResourceArbiter(),
+            rate_cap=RapidRateCap(),
+            now_ms=lambda: NOW,
+            generation=generation_provider(generation),
+        )
+        first = asyncio.create_task(coordinator.process_one())
+        await sender.started.wait()
+        generation[0] += 1
+        queue.invalidate_all()
+        sender.release.set()
+        self.assertIsNone(await first)
+        self.assertEqual((sender.calls, coordinator.counters.sent), (1, 1))
+        self.assertEqual(state.snapshot().version, 1)
+        queue.offer(event)
+        self.assertIsNone(await coordinator.process_one())
+        self.assertEqual(sender.calls, 1)
+        self.assertEqual(coordinator.counters.suppressed, 1)
+        await coordinator.shutdown()
+        await client.aclose()
+
     async def test_r4_joint_scheduler_orchestrator_and_rapid_share_resources(self) -> None:
         arbiter = ResourceArbiter(rapid_concurrency=4)
         recording = RecordingSender()
@@ -837,18 +939,67 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(result.value)
             self.assertIs(result.reason, expected)
 
-    async def test_r4_flt_disconnect_generation_matrix_clears_every_phase(self) -> None:
-        phases = ("warmup", "confirmation", "queued", "leased", "verify", "send")
-        for phase in phases:
+    async def test_r4_flt_reconnect_requires_new_warmup_after_one_or_two_confirmations(
+        self,
+    ) -> None:
+        for confirmations_before_disconnect in (1, 2):
             queue = RapidPendingQueue()
-            if phase not in {"warmup", "confirmation"}:
-                queue.offer(pending(1))
-            lease = queue.lease() if phase in {"leased", "verify", "send"} else None
-            queue.invalidate_all()
-            self.assertEqual(queue.depth, 0, phase)
-            self.assertIsNone(queue.lease(), phase)
-            if lease is not None:
-                self.assertFalse(queue.is_current(lease), phase)
+            engine = RapidDetectionEngine(
+                RapidRingBuffers(now_ms=lambda: NOW + 1_000_000),
+                RapidConfirmationTracker(),
+            )
+            connection = StormConnection()
+            connector = StormConnector(connection)
+            generations: list[int] = []
+
+            on_frame, reset_generation = ws_pipeline_handlers(engine, queue, generations)
+
+            client = RapidWsClient(
+                connector=connector,
+                url=BINANCE_RAPID_WS_URL,
+                universe=lambda: frozenset({"BTCUSDT"}),
+                on_frame=on_frame,
+                on_generation_reset=reset_generation,
+                now_ms=lambda: NOW + 1_000_000,
+                stale_seconds=1,
+                reconnect_min_seconds=0.001,
+                reconnect_max_seconds=0.002,
+                reconnect_jitter=0,
+                rotation_seconds=3600,
+                rotation_jitter_seconds=0,
+            )
+            await client.start()
+            while connector.calls < 1:
+                await asyncio.sleep(0)
+            await connection.frames.put(mini_ticker_frame(NOW, "100"))
+            for offset in range(confirmations_before_disconnect):
+                await connection.frames.put(mini_ticker_frame(NOW + 60_000 + offset, "115"))
+            await asyncio.sleep(0.005)
+            self.assertEqual(queue.depth, 0)
+            await connection.frames.put(OSError("disconnect"))
+            for _ in range(100):
+                if connector.calls >= 2:
+                    break
+                await asyncio.sleep(0.001)
+            self.assertGreaterEqual(connector.calls, 2)
+            self.assertEqual(queue.depth, 0)
+            # Three threshold updates without a new reference must not confirm.
+            for offset in range(3):
+                await connection.frames.put(mini_ticker_frame(NOW + 160_000 + offset, "115"))
+            await asyncio.sleep(0.005)
+            self.assertEqual(queue.depth, 0)
+            # A complete new-generation warmup + three confirmations produces exactly one item.
+            base = NOW + 300_000
+            await connection.frames.put(mini_ticker_frame(base, "100"))
+            for offset in range(3):
+                await connection.frames.put(mini_ticker_frame(base + 60_000 + offset, "115"))
+            for _ in range(100):
+                if queue.depth == 1:
+                    break
+                await asyncio.sleep(0.001)
+            self.assertEqual(queue.depth, 1)
+            self.assertEqual(generations[:2], [1, 2])
+            await client.shutdown()
 
     async def test_r4_arb_joint_periodic_priority_and_rapid_bound(self) -> None:
         arbiter = ResourceArbiter(rapid_concurrency=4)
