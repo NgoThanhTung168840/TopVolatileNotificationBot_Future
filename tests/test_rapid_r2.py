@@ -20,6 +20,7 @@ from top_futures_notification_bot.rapid_state import (
     RapidCommittedState,
     RapidStateAction,
     RapidStateKey,
+    RapidStateStore,
     project_alert,
     project_reset,
 )
@@ -169,6 +170,14 @@ class RapidWindowGoldenTests(unittest.TestCase):
         )
         self.assertEqual(ring.size("BTCUSDT"), 1)
 
+    def test_r2_win_future_event_is_rejected_before_mutation(self) -> None:
+        ring = RapidRingBuffers(now_ms=lambda: BASE_TIME, future_tolerance_ms=5_000)
+        future = observation("BTCUSDT", BASE_TIME + 5_001, "100")
+        self.assertEqual(ring.accept(future).reason, ReasonCode.RAPID_FUTURE_EVENT)
+        self.assertEqual(ring.size("BTCUSDT"), 0)
+        current = observation("BTCUSDT", BASE_TIME + 5_000, "100")
+        self.assertIsNone(ring.accept(current).reason)
+
     def test_r2_mem_bounded_multi_hour_and_symbol_eviction(self) -> None:
         ring = RapidRingBuffers(item_cap=120)
         symbols = [f"S{index:03}USDT" for index in range(50)]
@@ -211,17 +220,17 @@ class RapidConfirmationGoldenTests(unittest.TestCase):
     def test_r2_cfm_rm_g03_three_updates_flip_timeout_and_boundaries(self) -> None:
         tracker = RapidConfirmationTracker(timeout_ms=10_000)
         self.assertIsNone(tracker.observe(evaluation(event_time_ms=BASE_TIME)))
-        self.assertIsNone(tracker.observe(evaluation(event_time_ms=BASE_TIME + 10_000)))
-        event = tracker.observe(evaluation(event_time_ms=BASE_TIME + 20_000))
+        self.assertIsNone(tracker.observe(evaluation(event_time_ms=BASE_TIME + 5_000)))
+        event = tracker.observe(evaluation(event_time_ms=BASE_TIME + 10_000))
         self.assertIsNotNone(event)
 
         tracker = RapidConfirmationTracker(timeout_ms=10_000)
         tracker.observe(evaluation(event_time_ms=BASE_TIME))
-        tracker.observe(evaluation(event_time_ms=BASE_TIME + 10_001))
-        self.assertIsNone(tracker.observe(evaluation(event_time_ms=BASE_TIME + 10_002)))
+        tracker.observe(evaluation(event_time_ms=BASE_TIME + 5_000))
+        self.assertIsNone(tracker.observe(evaluation(event_time_ms=BASE_TIME + 10_001)))
         self.assertEqual(tracker.resets, 1)
 
-        tracker.observe(evaluation(event_time_ms=BASE_TIME + 10_003, return_60="-15"))
+        tracker.observe(evaluation(event_time_ms=BASE_TIME + 10_002, return_60="-15"))
         self.assertGreaterEqual(tracker.resets, 2)
 
     def test_r2_cfm_critical_requires_three_critical_observations(self) -> None:
@@ -304,6 +313,39 @@ class RapidQueueGoldenTests(unittest.TestCase):
         assert lease is not None
         self.assertEqual(lease.event.symbol, "CUSDT")
 
+    def test_r2_queue_older_coalesce_never_replaces_newest_or_stales_lease(self) -> None:
+        queue = RapidPendingQueue()
+        newest = pending("BTCUSDT", magnitude="16", event_time_ms=BASE_TIME + 2)
+        older_peak = pending("BTCUSDT", magnitude="19", event_time_ms=BASE_TIME + 1)
+        queue.offer(newest)
+        queue.offer(older_peak)
+        lease = queue.lease()
+        assert lease is not None
+        self.assertEqual(lease.event.current.event_time_ms, BASE_TIME + 2)
+        self.assertEqual(lease.event.max_abs_return, Decimal("19"))
+        self.assertTrue(queue.is_current(lease))
+        queue.offer(pending("BTCUSDT", magnitude="25", event_time_ms=BASE_TIME))
+        self.assertTrue(queue.is_current(lease))
+        self.assertEqual(queue.peak_magnitude(lease.key), Decimal("25"))
+
+    def test_r2_queue_reverse_insertion_has_identical_full_key_order(self) -> None:
+        events = [
+            pending("BTCUSDT", direction=RapidDirection.UP),
+            pending("BTCUSDT", direction=RapidDirection.DOWN),
+            pending("ETHUSDT"),
+        ]
+        orders = []
+        for sequence in (events, list(reversed(events))):
+            queue = RapidPendingQueue()
+            for event in sequence:
+                queue.offer(event)
+            order = []
+            while (lease := queue.lease()) is not None:
+                order.append(lease.key)
+                queue.complete(lease)
+            orders.append(order)
+        self.assertEqual(orders[0], orders[1])
+
 
 class RapidStateGoldenTests(unittest.TestCase):
     def test_r2_state_missing_and_invalid_reset_edges(self) -> None:
@@ -355,6 +397,7 @@ class RapidStateGoldenTests(unittest.TestCase):
             now_ms=BASE_TIME + 10,
         )
         self.assertEqual(before_deadline.action, RapidStateAction.HOLD)
+        self.assertTrue(before_deadline.states[("BTCUSDT", RapidDirection.UP)].reset_seen)
         not_below = project_reset(
             opposite.states,
             symbol="BTCUSDT",
@@ -363,6 +406,14 @@ class RapidStateGoldenTests(unittest.TestCase):
             now_ms=BASE_TIME + 100_000,
         )
         self.assertEqual(not_below.action, RapidStateAction.HOLD)
+        reset_from_seen = project_reset(
+            before_deadline.states,
+            symbol="BTCUSDT",
+            direction=RapidDirection.UP,
+            observed_abs_return=Decimal("9"),
+            now_ms=BASE_TIME + 100_000,
+        )
+        self.assertEqual(reset_from_seen.action, RapidStateAction.RESET)
         reset = project_reset(
             opposite.states,
             symbol="BTCUSDT",
@@ -373,6 +424,21 @@ class RapidStateGoldenTests(unittest.TestCase):
         self.assertEqual(reset.action, RapidStateAction.RESET)
         self.assertNotIn(("BTCUSDT", RapidDirection.UP), reset.states)
         self.assertIn(("BTCUSDT", RapidDirection.DOWN), reset.states)
+
+    def test_r2_state_cas_rejects_stale_and_send_failure_does_not_commit(self) -> None:
+        store = RapidStateStore()
+        snapshot = store.snapshot()
+        projection = project_alert(
+            snapshot.states,
+            pending("BTCUSDT"),
+            sent_time_ms=BASE_TIME,
+            cooldown_ms=60_000,
+            base_version=snapshot.version,
+        )
+        self.assertEqual(store.snapshot().version, 0)  # projected send failed: no commit
+        self.assertTrue(store.commit(projection))
+        self.assertEqual(store.snapshot().version, 1)
+        self.assertFalse(store.commit(projection))
 
     def test_r2_prop_random_sign_symmetry(self) -> None:
         rng = random.Random(42)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -71,16 +73,22 @@ class RapidRingBuffers:
         item_cap: int = 120,
         window_ms: int = 60_000,
         reference_tolerance_ms: int = 10_000,
+        now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
+        future_tolerance_ms: int = 5_000,
     ) -> None:
-        if item_cap < 2 or window_ms <= 0 or reference_tolerance_ms < 0:
+        if item_cap < 2 or window_ms <= 0 or reference_tolerance_ms < 0 or future_tolerance_ms < 0:
             raise ValueError("invalid rapid ring policy")
         self._item_cap = item_cap
         self._window_ms = window_ms
         self._tolerance_ms = reference_tolerance_ms
+        self._now_ms = now_ms
+        self._future_tolerance_ms = future_tolerance_ms
         self._buffers: dict[str, deque[RapidPriceObservation]] = {}
         self._last: dict[str, RapidPriceObservation] = {}
 
     def accept(self, observation: RapidPriceObservation) -> NormalizationResult:
+        if observation.event_time_ms > self._now_ms() + self._future_tolerance_ms:
+            return NormalizationResult(None, ReasonCode.RAPID_FUTURE_EVENT)
         previous = self._last.get(observation.symbol)
         if previous is not None:
             if (
@@ -225,7 +233,8 @@ class RapidConfirmationTracker:
         return (
             evaluation.direction is not pending.direction
             or evaluation.current.event_time_ms <= last.current.event_time_ms
-            or evaluation.current.event_time_ms - last.current.event_time_ms > self._timeout_ms
+            or evaluation.current.event_time_ms - pending.evaluations[0].current.event_time_ms
+            > self._timeout_ms
             or evaluation.level is None
             or evaluation.level.rank < pending.level.rank
         )

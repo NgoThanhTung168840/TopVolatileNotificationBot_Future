@@ -47,13 +47,22 @@ class RapidPendingQueue:
         existing = self._pending.get(key)
         if existing is not None or key in self._leased:
             prior_event = existing[1] if existing is not None else self._leased[key][1]
-            version = self._versions[key] + 1
-            newest = replace(
-                event,
-                max_abs_return=max(prior_event.max_abs_return, event.max_abs_return),
+            newest = max((prior_event, event), key=self._recency_key)
+            merged = replace(
+                newest, max_abs_return=max(prior_event.max_abs_return, event.max_abs_return)
             )
-            self._pending[key] = (version, newest)
-            self._versions[key] = version
+            is_newer = self._recency_key(event) > self._recency_key(prior_event)
+            if existing is not None:
+                version = self._versions[key] + (1 if is_newer else 0)
+                self._pending[key] = (version, merged)
+                self._versions[key] = version
+            elif is_newer:
+                version = self._versions[key] + 1
+                self._pending[key] = (version, merged)
+                self._versions[key] = version
+            else:
+                leased_version = self._leased[key][0]
+                self._leased[key] = (leased_version, merged)
             self.counters.coalesced += 1
             return QueueOfferResult(True, ReasonCode.RAPID_COALESCED)
 
@@ -99,6 +108,10 @@ class RapidPendingQueue:
             self._versions.pop(lease.key, None)
         return True
 
+    def peak_magnitude(self, key: RapidQueueKey) -> Decimal | None:
+        entry = self._pending.get(key) or self._leased.get(key)
+        return entry[1].max_abs_return if entry is not None else None
+
     def retain_symbols(self, symbols: frozenset[str]) -> None:
         for key in tuple(self._pending):
             if key[0] not in symbols:
@@ -121,16 +134,31 @@ class RapidPendingQueue:
                 abs(self._pending[key][1].return_60s),
                 -self._pending[key][1].current.event_time_ms,
                 key[0],
+                key[1].value,
+                key[2].value,
             ),
         )
 
     @staticmethod
-    def _priority(event: RapidPendingEvent) -> tuple[int, Decimal, int, str]:
+    def _priority(event: RapidPendingEvent) -> tuple[int, Decimal, int, str, str, str]:
         return (
             -event.level.rank,
             -abs(event.return_60s),
             event.current.event_time_ms,
             event.symbol,
+            event.direction.value,
+            event.level.value,
+        )
+
+    @staticmethod
+    def _recency_key(
+        event: RapidPendingEvent,
+    ) -> tuple[int, Decimal, Decimal, tuple[int, int, int]]:
+        return (
+            event.current.event_time_ms,
+            event.current.price,
+            event.return_60s,
+            event.confirmation_times_ms,
         )
 
     @property
