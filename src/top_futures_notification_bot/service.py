@@ -234,17 +234,13 @@ def compose_service(
         async def on_frame(frame: RapidFrameResult) -> None:
             for observation in frame.accepted:
                 result = engine.process(observation)
-                if (
-                    result.window is not None
-                    and result.window.evaluation is not None
-                    and abs(result.window.evaluation.return_60s) < Decimal("7")
-                ):
+                if result.window is not None and result.window.evaluation is not None:
                     evaluation = result.window.evaluation
                     apply_reset_observation(
                         rapid_state,
                         symbol=observation.symbol,
                         observed_abs_return=abs(evaluation.return_60s),
-                        now_ms=observation.event_time_ms,
+                        now_ms=now_ms(),
                     )
                 if result.pending is not None:
                     queue.offer(result.pending)
