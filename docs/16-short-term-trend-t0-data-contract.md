@@ -72,7 +72,7 @@ Với cửa sổ `Wn`, `n ∈ {5,10,15}`, đặt `C_i`, `H_i`, `L_i`, `Q_i`, `N_
 - `beta_n = sum((x_i-x_bar)*(y_i-y_bar)) / sum((x_i-x_bar)^2)`.
 - `fitted_i = alpha + beta_n*x_i`.
 - `R2_n = 1 - SSE/SST`; nếu `SST=0` thì `R2=0`, không NaN.
-- `projected_move_n = abs(exp(beta_n*(n-1))-1)`.
+- `projected_move_n = exp(abs(beta_n)*(n-1))-1`, triển khai bằng `expm1(abs(beta_n)*(n-1))` để magnitude đối xứng tuyệt đối khi đảo dấu log-return.
 
 ### 4.3. Robust volatility baseline
 
