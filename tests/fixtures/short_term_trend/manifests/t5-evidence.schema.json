@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://top-futures.local/schemas/trend-t5-evidence-v1.json",
+  "title": "Short-Term Trend T5 evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "commit_sha", "production_decision", "gates"],
+  "properties": {
+    "schema_version": {"const": "trend-t5-evidence-v1"},
+    "commit_sha": {"type": ["string", "null"], "pattern": "^[a-f0-9]{40}$"},
+    "config_fingerprint": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+    "production_decision": {"enum": ["NO_GO", "GO"]},
+    "gates": {
+      "type": "array", "minItems": 7, "maxItems": 7,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "status", "artifact_sha256", "reviewer", "notes"],
+        "properties": {
+          "id": {"enum": ["G1_REPOSITORY", "G2_SHADOW_24H", "G3_LIVE_RECONCILIATION", "G4_TELEGRAM_CANARY", "G5_FAULT_ROLLBACK", "G6_PILOT_3_7D", "G7_OWNER_APPROVAL"]},
+          "status": {"enum": ["NOT_RUN", "RUNNING", "PASS", "FAIL", "BLOCKED"]},
+          "artifact_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+          "reviewer": {"type": ["string", "null"]},
+          "notes": {"type": "string"}
+        }
+      }
+    }
+  }
+}
