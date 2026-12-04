@@ -205,8 +205,23 @@ class TrendStateStore:
         """Atomically commit confirmation and delivery after Telegram success."""
         if projected.phase not in (TrendPhase.CONFIRMED_UP, TrendPhase.CONFIRMED_DOWN):
             raise ValueError("delivery projection must be a confirmation")
+        expected_phase = (
+            TrendPhase.CONFIRMED_UP
+            if projected.direction is TrendDirection.UP
+            else TrendPhase.CONFIRMED_DOWN
+            if projected.direction is TrendDirection.DOWN
+            else None
+        )
+        if (
+            projected.symbol != expected.symbol
+            or projected.generation != expected.generation
+            or projected.version != expected.version + 1
+            or projected.phase is not expected_phase
+            or projected.alert_sent
+        ):
+            return False
         current = self.get(expected.symbol, expected.generation)
-        if current != expected or projected.symbol != expected.symbol:
+        if current != expected:
             return False
         self._states[expected.symbol] = replace(
             projected, alert_sent=True, version=expected.version + 1

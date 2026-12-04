@@ -34,7 +34,11 @@ def load_approved_trend_policy(path: str, expected_sha256: str) -> ApprovedTrend
         document: Any = json.loads(payload)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("trend policy artifact is not valid JSON") from exc
-    if not isinstance(document, dict) or document.get("production_decision") != "GO":
+    if (
+        not isinstance(document, dict)
+        or document.get("schema_version") != 1
+        or document.get("production_decision") != "GO"
+    ):
         raise ValueError("trend policy artifact is not production-approved")
     lifecycle = document.get("lifecycle")
     if not isinstance(lifecycle, dict):
@@ -47,11 +51,20 @@ def load_approved_trend_policy(path: str, expected_sha256: str) -> ApprovedTrend
         "ending_evaluations",
         "rearm_evaluations",
     )
-    try:
-        floats = {name: float(lifecycle[name]) for name in float_fields}
-        counts = {name: int(lifecycle[name]) for name in count_fields}
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("trend policy artifact has invalid lifecycle values") from exc
+    if set(lifecycle) != set(float_fields) | set(count_fields):
+        raise ValueError("trend policy artifact has invalid lifecycle fields")
+    if any(
+        isinstance(lifecycle[name], bool) or not isinstance(lifecycle[name], (int, float))
+        for name in float_fields
+    ):
+        raise ValueError("trend policy artifact has invalid lifecycle values")
+    if any(
+        isinstance(lifecycle[name], bool) or not isinstance(lifecycle[name], int)
+        for name in count_fields
+    ):
+        raise ValueError("trend policy artifact has invalid lifecycle values")
+    floats = {name: float(lifecycle[name]) for name in float_fields}
+    counts = {name: lifecycle[name] for name in count_fields}
     from .trend_state import TrendLifecyclePolicy
 
     policy = TrendLifecyclePolicy(

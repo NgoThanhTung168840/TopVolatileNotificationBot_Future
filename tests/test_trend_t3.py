@@ -27,7 +27,18 @@ HASH = "a" * 64
 def candidate(
     symbol: str, score: float, time: int, *, ready: bool = False, generation: int = 1
 ) -> TrendCandidate:
-    return TrendCandidate(symbol, TrendDirection.UP, time, generation, score, HASH, ready)
+    open_time = time * 60_000
+    return TrendCandidate(
+        symbol,
+        TrendDirection.UP,
+        open_time + 60_999,
+        generation,
+        score,
+        HASH,
+        open_time,
+        open_time + 59_999,
+        ready,
+    )
 
 
 @pytest.fixture
@@ -119,6 +130,27 @@ def test_confirmation_success_commits_state_and_delivery() -> None:
     assert state.phase is TrendPhase.CONFIRMED_UP and state.alert_sent
 
 
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"generation": 2},
+        {"version": 7},
+        {"direction": TrendDirection.DOWN},
+    ],
+)
+def test_confirmation_rejects_invalid_projection(mutation: dict[str, object]) -> None:
+    store = TrendStateStore()
+    expected = store.get("ABCUSDT", 1)
+    projected = replace(
+        expected, phase=TrendPhase.CONFIRMED_UP, direction=TrendDirection.UP, version=1
+    )
+    projected = replace(projected, **mutation)
+    assert not commit_trend_delivery(
+        DeliveryResult(True, 1, 1), state=store, expected=expected, projected=projected
+    )
+    assert store.get("ABCUSDT", 1) == expected
+
+
 def test_queue_coalesces_and_stale_lease_cannot_complete() -> None:
     queue = TrendPendingQueue(2)
     assert queue.put(candidate("AAAUSDT", 70, 1))
@@ -144,6 +176,7 @@ def _write_policy(path: Path, decision: str = "GO") -> str:
     path.write_text(
         json.dumps(
             {
+                "schema_version": 1,
                 "production_decision": decision,
                 "lifecycle": {
                     "score_threshold": 70,
@@ -193,6 +226,18 @@ def test_trend_config_defaults_off_and_production_requires_artifact(tmp_path: Pa
                 "TREND_ALERT_ENABLED": "true",
                 "TREND_CALIBRATION_ARTIFACT_PATH": str(no_go),
                 "TREND_CALIBRATION_ARTIFACT_SHA256": no_go_digest,
+            }
+        )
+    invalid = json.loads(artifact.read_text(encoding="utf-8"))
+    invalid["lifecycle"]["confirmation_evaluations"] = 2.5
+    artifact.write_text(json.dumps(invalid), encoding="utf-8")
+    invalid_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    with pytest.raises(ConfigurationError, match="invalid lifecycle values"):
+        Settings.from_env(
+            {
+                "TREND_ALERT_ENABLED": "true",
+                "TREND_CALIBRATION_ARTIFACT_PATH": str(artifact),
+                "TREND_CALIBRATION_ARTIFACT_SHA256": invalid_digest,
             }
         )
 

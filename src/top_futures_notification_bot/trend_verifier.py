@@ -110,7 +110,10 @@ class TrendRestVerifier:
             )
             if len(candles) != 75:
                 return TrendVerificationResult(None, TrendVerifyReason.CANDLE_CONTRACT)
-            if candles[-1].close_time_ms != candidate.evaluation_time_ms:
+            if (
+                candles[-1].open_time_ms != candidate.final_open_time_ms
+                or candles[-1].close_time_ms != candidate.candle_close_time_ms
+            ):
                 return TrendVerificationResult(None, TrendVerifyReason.CANDLE_CONTRACT)
             tick = self._tick_size(candidate.symbol)
             if not isinstance(tick, Decimal):

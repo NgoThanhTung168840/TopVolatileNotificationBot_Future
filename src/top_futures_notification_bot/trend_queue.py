@@ -15,6 +15,8 @@ class TrendCandidate:
     generation: int
     score: float
     policy_hash: str
+    final_open_time_ms: int
+    candle_close_time_ms: int
     confirmation_ready: bool = False
 
     def __post_init__(self) -> None:
@@ -22,6 +24,9 @@ class TrendCandidate:
             not self.symbol.isupper()
             or self.direction is TrendDirection.NEUTRAL
             or self.evaluation_time_ms < 0
+            or self.final_open_time_ms < 0
+            or self.candle_close_time_ms != self.final_open_time_ms + 60_000 - 1
+            or self.evaluation_time_ms < self.candle_close_time_ms
             or self.generation < 0
             or not 0 <= self.score <= 100
             or len(self.policy_hash) != 64
