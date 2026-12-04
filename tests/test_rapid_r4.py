@@ -8,7 +8,7 @@ import statistics
 import time
 import tracemalloc
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import redirect_stdout
 from dataclasses import replace
 from decimal import Decimal
@@ -53,7 +53,7 @@ from top_futures_notification_bot.rapid_detection import (
     RapidRingBuffers,
     RapidWindowEvaluation,
 )
-from top_futures_notification_bot.rapid_event_parser import RapidPriceObservation
+from top_futures_notification_bot.rapid_event_parser import RapidFrameResult, RapidPriceObservation
 from top_futures_notification_bot.rapid_queue import RapidPendingQueue
 from top_futures_notification_bot.rapid_resilience import (
     EvidenceStatus,
@@ -65,6 +65,10 @@ from top_futures_notification_bot.rapid_state import RapidStateStore
 from top_futures_notification_bot.rapid_verifier import (
     ProductionRapidVerificationSource,
     RapidRestVerifier,
+)
+from top_futures_notification_bot.rapid_ws_client import (
+    RapidConnection,
+    RapidWsClient,
 )
 from top_futures_notification_bot.scheduler import Scheduler
 from top_futures_notification_bot.state import ReportState
@@ -211,6 +215,37 @@ class BlockingFailureSender:
             self.ambiguous,
             "AMBIGUOUS_TIMEOUT" if self.ambiguous else "TELEGRAM_429",
         )
+
+
+class StormConnection(RapidConnection):
+    def __init__(self) -> None:
+        self.frames: asyncio.Queue[str | BaseException] = asyncio.Queue()
+        self.close_calls = 0
+
+    async def recv(self) -> str | bytes:
+        item = await self.frames.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    async def ping(self) -> Awaitable[float]:
+        future: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+        future.set_result(0)
+        return future
+
+    async def close(self) -> None:
+        self.close_calls += 1
+
+
+class StormConnector:
+    def __init__(self, connection: StormConnection) -> None:
+        self.connection = connection
+        self.calls = 0
+
+    async def connect(self, url: str) -> RapidConnection:
+        del url
+        self.calls += 1
+        return self.connection
 
 
 class RecordingSender:
@@ -410,6 +445,46 @@ def production_periodic_pipeline(
 
 
 class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_r4_flt_invalid_frame_storm_drives_real_ws_reconnect_health(self) -> None:
+        connection = StormConnection()
+        connector = StormConnector(connection)
+        delivered_frames: list[RapidFrameResult] = []
+
+        async def on_frame(frame: RapidFrameResult) -> None:
+            delivered_frames.append(frame)
+
+        client = RapidWsClient(
+            connector=connector,
+            url=BINANCE_RAPID_WS_URL,
+            universe=lambda: frozenset({"BTCUSDT"}),
+            on_frame=on_frame,
+            on_generation_reset=lambda _generation: None,
+            now_ms=lambda: NOW,
+            stale_seconds=1,
+            reconnect_min_seconds=0.001,
+            reconnect_max_seconds=0.002,
+            reconnect_jitter=0,
+            rotation_seconds=3600,
+            rotation_jitter_seconds=0,
+            invalid_storm_threshold=2,
+            invalid_storm_window_seconds=1,
+        )
+        await client.start()
+        await connection.frames.put("not-json")
+        await connection.frames.put("not-json")
+        for _ in range(100):
+            if client.counters.invalid_storms and connector.calls >= 2:
+                break
+            await asyncio.sleep(0.001)
+        health = client.health_snapshot()
+        self.assertGreaterEqual(client.counters.invalid_storms, 1)
+        self.assertGreaterEqual(client.counters.reconnects, 1)
+        self.assertGreaterEqual(connector.calls, 2)
+        self.assertEqual(delivered_frames, [])
+        self.assertTrue(health.running)
+        await client.shutdown()
+        self.assertFalse(client.health_snapshot().running)
+
     async def test_r4_flt_generation_reset_while_rest_verify_awaits(self) -> None:
         event = pending(1)
         transport = BlockingProductionTransport(event.symbol)
