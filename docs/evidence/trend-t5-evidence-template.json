@@ -4,7 +4,7 @@
   "config_fingerprint": null,
   "production_decision": "NO_GO",
   "gates": [
-    {"id": "G1_REPOSITORY", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "T1-T4 candidate not integrated."},
+    {"id": "G1_REPOSITORY", "status": "BLOCKED", "artifact_sha256": null, "reviewer": null, "notes": "T1-T4 infrastructure integrated, but T2 has no approved serialized frozen scorer and T4 production composition remains unavailable."},
     {"id": "G2_SHADOW_24H", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires 24 real wall-clock hours."},
     {"id": "G3_LIVE_RECONCILIATION", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires at least 30 live reviewed candidates."},
     {"id": "G4_TELEGRAM_CANARY", "status": "BLOCKED", "artifact_sha256": null, "reviewer": null, "notes": "Test-chat token and explicit approval not supplied."},
