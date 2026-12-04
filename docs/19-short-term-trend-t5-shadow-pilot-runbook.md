@@ -94,3 +94,53 @@ Rollback đạt khi periodic trở về control-equivalent, trend runtime không
 ## 7. Trạng thái hiện tại
 
 Chưa có shadow 24h, 30 live reconciliation, Telegram canary hoặc pilot 3–7 ngày; production là **NO-GO**.
+
+## 8. Quy trình tạo evidence bằng tooling
+
+Module `top_futures_notification_bot.trend_t5_evidence` chỉ nhận các summary đã được
+operator kiểm tra. Module không gọi Binance/Telegram, không lưu candle và không thể biến
+replay/fixture thành live evidence.
+
+1. Chạy candidate commit với `TREND_ALERT_ENABLED=false`, thu aggregate shadow ngoài Git.
+2. Mỗi artifact được chuẩn hóa, băm SHA-256 và review; gate `PASS` bắt buộc có checksum và
+   reviewer. Không đưa token, chat ID, raw candle hoặc URL có token vào input.
+3. Gọi `summarize_shadow()` cho các đoạn chạy liên tục. Chỉ các counter/timestamp/latency
+   aggregate được trả về.
+4. Gọi `evaluate_gates()` với commit SHA, config fingerprint và summary từng gate; ghi kết
+   quả JSON theo schema. Thiếu input được giữ `NOT_RUN` hoặc `BLOCKED`.
+5. Kiểm tra `production_decision`. Chỉ `GO` khi cả bảy gate `PASS`; tuy vậy việc deploy/bật
+   flag vẫn là thao tác riêng cần owner duyệt. Tool không thay đổi config hoặc gửi Telegram.
+
+Các giới hạn được kiểm tra tự động: shadow thật >=24 giờ và >=20 symbol, periodic difference
+bằng 0; reconciliation >=30 mẫu có UP/DOWN/rejected spike-chop và dual review đầy đủ; pilot
+thật từ 3 đến 7 ngày; G1-G5 phải PASS trước pilot và G1-G6 phải PASS trước owner approval.
+
+Shadow và pilot phải cung cấp các segment có ID duy nhất, theo thứ tự và liền nhau chính xác;
+gap, overlap hoặc lặp ID bị từ chối. G4 phải có kết quả typed cho escaping/length/timestamp,
+rate-retry, ambiguous-no-commit và success-commit. G5 phải đủ toàn bộ ma trận WS, REST,
+Telegram, restart, token rotation và emergency disable. Pilot còn yêu cầu không duplicate,
+delivery failure, SLO breach, resource-isolation failure, periodic difference hoặc threshold
+drift và tối thiểu 30 alert được review.
+
+Pilot phải tham chiếu một artifact threshold đã duyệt, gồm precision tối thiểu, false-positive
+rate tối đa, missed-trend rate tối đa, alert/ngày tối đa và drift tối đa cho từng tổ hợp
+liquidity/volatility bucket. Evidence phải chứa confusion counts có thể tính lại, số opportunity
+được review và tối thiểu 10 mẫu cho mỗi bucket được khai báo. Thiếu bucket sample, threshold
+approval/hash, hoặc metric vượt biên đều trả `BLOCKED`; không lấy metric holdout thay live.
+
+Coverage symbol của shadow là số nhỏ nhất trong mọi segment, không phải số lớn nhất. Do đó một
+segment tụt dưới 20 symbol không thể được che bởi segment khác có universe lớn hơn.
+
+G1 chỉ có thể PASS khi dependency evidence xác nhận T2 có serialized frozen scorer đầy đủ
+(CDF, bucket, veto/execution policy) và T4 production readiness cùng commit, config fingerprint
+và scorer hash. Một lifecycle-only artifact hoặc map do operator tự khai không đủ điều kiện.
+
+Lệnh kiểm thử độc lập từ repository root (đã cấu hình `pythonpath = ["src"]`):
+
+```powershell
+python -m pytest tests/test_trend_t5_contract.py tests/test_trend_t5_evidence.py
+```
+
+Trong trạng thái repository hiện tại, T2 thiếu frozen production scorer và T4 ghi rõ
+production unavailable. Vì vậy operator phải để G1/T2-T4 dependency là `NO_GO` hoặc
+`BLOCKED`; không được tự điền `PASS` từ fixture test.
