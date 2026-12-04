@@ -15,7 +15,18 @@
         "artifact_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
         "reviewer": {"type": ["string", "null"]},
         "notes": {"type": "string"}
-      }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "PASS"}}, "required": ["status"]},
+          "then": {
+            "properties": {
+              "artifact_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+              "reviewer": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      ]
     }
   },
   "properties": {
@@ -36,5 +47,33 @@
       ],
       "items": false
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"production_decision": {"const": "GO"}}, "required": ["production_decision"]},
+      "then": {
+        "properties": {
+          "gates": {
+            "prefixItems": [
+              {"properties": {"status": {"const": "PASS"}}},
+              {"properties": {"status": {"const": "PASS"}}},
+              {"properties": {"status": {"const": "PASS"}}},
+              {"properties": {"status": {"const": "PASS"}}},
+              {"properties": {"status": {"const": "PASS"}}},
+              {"properties": {"status": {"const": "PASS"}}},
+              {"properties": {"status": {"const": "PASS"}}}
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "gates": {
+            "contains": {"properties": {"status": {"enum": ["NOT_RUN", "RUNNING", "FAIL", "BLOCKED"]}}, "required": ["status"]},
+            "minContains": 1
+          }
+        }
+      }
+    }
+  ]
 }

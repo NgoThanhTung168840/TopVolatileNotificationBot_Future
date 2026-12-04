@@ -133,7 +133,7 @@ def passing_inputs() -> dict[str, Any]:
             acceptance_metrics={
                 "true_positive": 24,
                 "false_positive": 6,
-                "missed_trends": 4,
+                "missed_trends": 6,
                 "reviewed_alerts": 30,
                 "reviewed_trend_opportunities": 30,
                 "alert_count": 30,
@@ -292,6 +292,14 @@ def test_pilot_bucket_sample_and_drift_boundaries() -> None:
     first = inputs["pilot"]["bucket_drift"][0]
     first["sample_count"] = 9
     assert evaluate_gates(**inputs)["gates"][5]["status"] == "BLOCKED"
+
+
+def test_pilot_opportunity_identity_must_match_true_positive_plus_missed() -> None:
+    inputs = passing_inputs()
+    inputs["pilot"]["acceptance_metrics"]["reviewed_trend_opportunities"] = 31
+    result = evaluate_gates(**inputs)
+    assert result["production_decision"] == "NO_GO"
+    assert result["gates"][5]["status"] == "BLOCKED"
     inputs = passing_inputs()
     inputs["pilot"]["bucket_drift"][0]["drift_rate"] = 0.100001
     assert evaluate_gates(**inputs)["gates"][5]["status"] == "BLOCKED"

@@ -270,7 +270,12 @@ def _pilot_acceptance_ready(pilot: Mapping[str, object], *, duration_days: float
         metrics.get("reviewed_trend_opportunities"), "reviewed_trend_opportunities"
     )
     alert_count = _strict_int(metrics.get("alert_count"), "alert_count")
-    if reviewed < 30 or opportunities < 30 or true_positive + false_positive != reviewed:
+    if (
+        reviewed < 30
+        or opportunities < 30
+        or true_positive + false_positive != reviewed
+        or true_positive + missed != opportunities
+    ):
         return False
     precision = true_positive / reviewed
     false_positive_rate = false_positive / reviewed

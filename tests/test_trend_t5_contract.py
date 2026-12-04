@@ -52,7 +52,18 @@ def test_t5_template_validates_against_executable_json_schema() -> None:
     jsonschema.validate(payload, schema)
 
 
-@pytest.mark.parametrize("mutation", ["missing_config", "wrong_order", "extra_gate_field"])
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "missing_config",
+        "wrong_order",
+        "extra_gate_field",
+        "pass_without_checksum",
+        "pass_without_reviewer",
+        "go_with_non_pass",
+        "no_go_with_all_pass",
+    ],
+)
 def test_t5_schema_rejects_invalid_evidence(mutation: str) -> None:
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     payload = json.loads(TEMPLATE.read_text(encoding="utf-8"))
@@ -61,8 +72,22 @@ def test_t5_schema_rejects_invalid_evidence(mutation: str) -> None:
         invalid.pop("config_fingerprint")
     elif mutation == "wrong_order":
         invalid["gates"][0], invalid["gates"][1] = invalid["gates"][1], invalid["gates"][0]
-    else:
+    elif mutation == "extra_gate_field":
         invalid["gates"][0]["unexpected"] = True
+    elif mutation == "pass_without_checksum":
+        invalid["gates"][0]["status"] = "PASS"
+        invalid["gates"][0]["reviewer"] = "reviewer"
+    elif mutation == "pass_without_reviewer":
+        invalid["gates"][0]["status"] = "PASS"
+        invalid["gates"][0]["artifact_sha256"] = "a" * 64
+    elif mutation == "go_with_non_pass":
+        invalid["production_decision"] = "GO"
+    else:
+        invalid["production_decision"] = "NO_GO"
+        for gate in invalid["gates"]:
+            gate["status"] = "PASS"
+            gate["artifact_sha256"] = "a" * 64
+            gate["reviewer"] = "reviewer"
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(invalid, schema)
 
