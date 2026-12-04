@@ -5,6 +5,14 @@
 > Ngày duyệt: 2026-12-03 (Asia/Bangkok)  
 > Baseline tài liệu: `design-v1`
 
+> **Phụ lục Rapid Move Alert: ĐÃ DUYỆT**
+>
+> Ngày cập nhật: 2026-12-04 (Asia/Bangkok)
+>
+> Người duyệt: Chủ dự án
+>
+> Baseline: `rapid-move-design-v1`
+
 Không checkbox nào được xem là đã duyệt cho đến khi người dùng tự xác nhận. Chỉ bắt đầu Đợt 1 sau khi các mục bắt buộc được duyệt hoặc có quyết định thay thế được cập nhật đồng bộ vào cả ba tài liệu.
 
 ## 1. Phạm vi và an toàn
@@ -113,5 +121,27 @@ Không checkbox nào được xem là đã duyệt cho đến khi người dùng
 - [x] Người dùng xác nhận bộ tài liệu đã được duyệt và cho phép bắt đầu Đợt 1.
 
 Duyệt tài liệu không tự động cho phép Telegram production; cổng đó chỉ mở sau Đợt 5/7.
+
+## 12. Phụ lục duyệt Rapid Move Alert
+
+- [x] Periodic Opportunity Report vẫn REST-first, chạy mỗi 5 phút và không đổi công thức/ranking/state hiện tại.
+- [x] Rapid Move Alert là pipeline độc lập; lỗi/reconnect/alert storm không được ảnh hưởng periodic report.
+- [x] Detection dùng public Binance WebSocket; REST chỉ xác minh pending event trước khi gửi.
+- [x] Rolling window 60 giây theo event time, không theo ranh giới nến; reconnect phải warm-up lại đủ 60 giây.
+- [x] EXTREME bắt đầu tại `abs(Return 60s) >=15%`; CRITICAL tại `>=20%`; logic tăng/giảm đối xứng.
+- [x] Bắt buộc ba update liên tiếp cùng chiều vẫn đạt threshold để loại spike một tick.
+- [x] REST verification bắt buộc universe, freshness, spread và Last/Mark consistency; lỗi verification fail-closed.
+- [x] Cooldown cùng symbol/cùng chiều 300 giây; cho phép đúng một lần nâng cấp EXTREME→CRITICAL; reset dưới 7%.
+- [x] Rapid state/ring buffer chỉ ở RAM, reset sau restart/reconnect; không backfill và không lưu tick/history dài hạn.
+- [x] Alert Telegram chỉ mô tả TĂNG MẠNH/GIẢM MẠNH đã quan sát, không LONG/SHORT/BUY/SELL.
+- [x] Alert storm có bounded queue/concurrency/rate limit và periodic report được ưu tiên request budget.
+- [x] Test bắt buộc boundary hai chiều, rolling event-time, spike, stale/invalid, duplicate, cooldown, upgrade, reconnect và isolation.
+- [x] WebSocket dùng routed market URL `wss://fstream.binance.com/market/ws/!miniTicker@arr`; field chuẩn là `E` event time, `s` symbol và `c` Last Price.
+- [x] `RAPID_MOVE_MAX_LAST_MARK_DEVIATION_PERCENT=2`.
+- [x] `RAPID_MOVE_MIN_TOP_BOOK_NOTIONAL=10000` USDT.
+- [x] Verification concurrency 4, pending queue 100 và Telegram rapid-alert cap 6/phút.
+- [x] Alert đầu tiên không chờ OI/Volume/RVOL/Trade Activity/Funding; chỉ dùng dữ liệu nhanh bắt buộc đã xác minh.
+
+Phụ lục nghiệp vụ đã được duyệt. Bước tiếp theo được phép là cập nhật tài liệu kỹ thuật/API/fixture plan và kế hoạch triển khai chi tiết; chưa viết code Rapid Move Alert trước khi các tài liệu triển khai này hoàn tất và được review nhất quán.
 
 

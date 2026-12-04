@@ -9,6 +9,19 @@
 - Unit/golden/property test dùng fixture bất biến; live test chỉ xác nhận tích hợp.
 - Không kết nối Telegram production trước cổng duyệt Đợt 5/7.
 - Mọi thay đổi universe, công thức, gate, threshold, state hoặc disclaimer phải cập nhật đặc tả và golden tests trước implementation.
+- Rapid Move Alert là workstream mới, không được chèn ngầm vào pipeline báo cáo 5 phút. Chưa viết code cho workstream này trước khi phụ lục duyệt và tài liệu kỹ thuật/API/fixture được chốt.
+
+## 1.1. Workstream bổ sung — Rapid Move Alert
+
+Workstream này được triển khai sau baseline Đợt 1–8 và có cổng Go/No-Go riêng:
+
+1. `R0 — Business approval`: duyệt rolling 60s, threshold 15%/20%, confirmation, cooldown/reset và các quyết định còn mở.
+2. `R1 — API/technical contract`: chốt Binance WebSocket stream, event schema/time, reconnect, REST verification, resource isolation và security.
+3. `R2 — Detection engine`: ring buffer/event-time, symmetric thresholds, confirmation và deterministic state machine.
+4. `R3 — Verification/output`: REST gates, Telegram renderer/sender, cooldown/upgrade và failure isolation.
+5. `R4 — Fault/load/pilot`: disconnect/reconnect, alert storm, weight competition, soak, live reconciliation và production approval.
+
+Mỗi đợt phải có unit/contract/golden/fault tests; regression luôn chạy lại toàn bộ Periodic Opportunity Report để chứng minh không thay đổi hành vi hiện tại.
 
 ## 2. Đợt 0 — Chốt đặc tả và baseline
 

@@ -16,6 +16,9 @@ Bot quan sát độc lập cho **Binance USDⓈ-M Futures**, chỉ theo dõi h�
 - [Runbook vận hành và phát hành](docs/07-operations-and-release-runbook.md)
 - [Kế hoạch thực thi theo đợt](docs/08-implementation-wave-plan.md)
 - [Release acceptance và config matrix](docs/09-release-acceptance.md)
+- [Rapid Move — thiết kế kỹ thuật](docs/10-rapid-move-technical-design.md)
+- [Rapid Move — API contract và fixture plan](docs/11-rapid-move-api-and-fixture-plan.md)
+- [Rapid Move — kế hoạch triển khai R1–R4](docs/12-rapid-move-implementation-plan.md)
 
 ## Chạy an toàn
 
@@ -32,7 +35,8 @@ Fixture smoke: `python scripts/release_smoke.py`. Live public smoke:
 - Repository, cấu hình, tiến trình chạy và Telegram bot độc lập với bot Spot.
 - Không phát tín hiệu LONG/SHORT, không đặt lệnh và không dùng Binance API key.
 - Không lưu lịch sử thị trường hoặc log nghiệp vụ dài hạn.
-- Thiết kế REST-first, dùng nến 1 phút đã đóng và chạy sau mỗi mốc 5 phút.
+- Periodic report vẫn REST-first, dùng nến 1 phút đã đóng và chạy sau mỗi mốc 5 phút.
+- Rapid Move Alert đã được duyệt ở mức tài liệu, dùng public WebSocket + REST verification và chưa được triển khai trong phiên bản `0.1.0`.
 
 ## Quality gates
 

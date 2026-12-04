@@ -2,13 +2,18 @@
 
 ## 1. Mục tiêu, phạm vi và ranh giới
 
-TopFuturesNotificationBot là repository độc lập dùng public REST market data của Binance USDⓈ-M Futures để phát hiện các hợp đồng có biến động và hoạt động đáng chú ý, xếp hạng tương đối bằng `Opportunity Score`, rồi gửi tối đa ba quan sát qua Telegram sau mỗi mốc 5 phút.
+TopFuturesNotificationBot là repository độc lập dùng public market data của Binance USDⓈ-M Futures cho hai luồng nghiệp vụ độc lập:
+
+1. `Periodic Opportunity Report`: xếp hạng tương đối bằng `Opportunity Score` và gửi tối đa ba quan sát qua Telegram sau mỗi mốc 5 phút.
+2. `Rapid Move Alert`: theo dõi giá thời gian thực để cảnh báo riêng khi một hợp đồng tăng hoặc giảm đột ngột trong rolling window 60 giây.
 
 Universe chỉ gồm symbol đồng thời thỏa `quoteAsset = USDT`, `contractType = PERPETUAL`, `status = TRADING`. Không gồm USDC perpetual hoặc delivery contract.
 
 Bot không khuyến nghị LONG/SHORT, BUY/SELL; không đặt, sửa hoặc hủy lệnh; không dùng Binance API key; không truy cập account/trading endpoint; không sao chép code, cấu hình, secret hoặc Git history từ bot Spot. Score là công cụ xếp hạng tương đối, không phải xác suất thắng và không hoàn toàn so sánh tuyệt đối giữa các ngày.
 
-Phiên bản đầu là REST-first, chỉ dùng nến 1 phút đã đóng, không có WebSocket, database, backtest hay kho lịch sử nghiệp vụ. State chỉ ở RAM và reset sau restart.
+Luồng báo cáo 5 phút tiếp tục là REST-first và chỉ dùng nến 1 phút đã đóng. Rapid Move Alert dùng Binance public WebSocket để phát hiện sớm và public REST để xác minh trước khi gửi. Không có database, backtest hay kho lịch sử nghiệp vụ; mọi rolling window, cooldown và state cảnh báo chỉ ở RAM và reset sau restart.
+
+Hai luồng không chia sẻ lịch chạy, ranking state hoặc streak. Mất WebSocket, reconnect hay lỗi Rapid Move Alert không được dừng, trì hoãn hoặc làm thay đổi kết quả Periodic Opportunity Report.
 
 ## 2. Mô hình thời gian
 
@@ -240,7 +245,157 @@ Không lưu dài hạn candle history, raw Binance payload, candidate/report/ran
 - Request budget, partial failure, secret redaction và retention đúng policy.
 - Không có Binance API key, order endpoint, database hoặc dependency từ bot Spot.
 
-## 16. Tham chiếu chính thức
+## 16. Rapid Move Alert — cảnh báo biến động tức thời
+
+### 16.1. Mục tiêu và ranh giới
+
+Rapid Move Alert là luồng bổ sung độc lập, dùng để phát hiện và thông báo sớm một symbol tăng hoặc giảm mạnh trong thời gian ngắn. Luồng này:
+
+- Không thay thế, trì hoãn hoặc thay đổi báo cáo Top 3 mỗi 5 phút.
+- Không tham gia Opportunity Score, Top 20, Top 3 hoặc NEW/UP/DOWN/HOLD của báo cáo định kỳ.
+- Không dự đoán giá tương lai và không gắn nhãn LONG/SHORT, BUY/SELL.
+- Chỉ mô tả chuyển động đã quan sát: `TĂNG MẠNH` hoặc `GIẢM MẠNH`.
+- Không đặt lệnh, không dùng Binance API key và không truy cập account/trading endpoint.
+
+### 16.2. Nguồn dữ liệu và rolling window
+
+- Discovery universe vẫn lấy từ `exchangeInfo`: `quoteAsset=USDT`, `contractType=PERPETUAL`, `status=TRADING`.
+- Phát hiện sơ bộ dùng public Binance USDⓈ-M WebSocket all-market mini ticker stream `!miniTicker@arr` tại routed market URL `wss://fstream.binance.com/market/ws/!miniTicker@arr`, update khoảng 1 giây. Contract detection dùng `E` làm event time, `s` làm symbol và `c` làm Current/Last Price. Chỉ xử lý symbol thuộc universe đã xác minh; field khác không được dùng thay thế ngầm. Không dùng legacy URL thiếu `/market` vì Binance đã tách Public/Market/Private route.
+- Bot giữ một ring buffer trong RAM cho từng symbol, tối thiểu đủ giá và event time của 60 giây gần nhất.
+- Cửa sổ là rolling 60 giây theo event time, không phụ thuộc ranh giới nến. Một chuyển động bắt đầu lúc `10:00:37` có thể được phát hiện trước `10:01:37`, không chờ nến 1m đóng.
+- Giá tham chiếu là observation hợp lệ mới nhất có event time `<= current_event_time - 60s`. Không dùng observation mới hơn mốc này để làm nhỏ biến động.
+- Observation quá cũ, đảo event time, duplicate, future hoặc giá `<=0` bị loại. Sau reconnect phải warm-up đủ 60 giây trước khi được phát cảnh báo.
+
+`Rapid Return 60s = (Current Price - Reference Price 60s) / Reference Price 60s × 100`
+
+Rapid Return giữ dấu: số dương là tăng; số âm là giảm. Logic threshold phải đối xứng tuyệt đối giữa hai chiều.
+
+### 16.3. Mức cảnh báo mặc định
+
+| Mức | Điều kiện rolling 60s | Hành vi |
+|---|---:|---|
+| `EXTREME` | `abs(Rapid Return 60s) >= 15%` và `< 20%` | Gửi cảnh báo lần đầu nếu qua mọi verification gate. |
+| `CRITICAL` | `abs(Rapid Return 60s) >= 20%` | Gửi lần đầu hoặc nâng cấp từ EXTREME. |
+
+Biên threshold là inclusive: `+15.000%`, `-15.000%`, `+20.000%`, `-20.000%` đều đạt mức tương ứng. Không có cảnh báo mức thấp hơn 15% trong baseline đầu.
+
+Các ngưỡng cấu hình:
+
+| Cấu hình | Mặc định |
+|---|---:|
+| `RAPID_MOVE_WINDOW_SECONDS` | 60 |
+| `RAPID_MOVE_EXTREME_PERCENT` | 15 |
+| `RAPID_MOVE_CRITICAL_PERCENT` | 20 |
+| `RAPID_MOVE_CONFIRMATION_UPDATES` | 3 |
+| `RAPID_MOVE_COOLDOWN_SECONDS` | 300 |
+| `RAPID_MOVE_RESET_PERCENT` | 7 |
+| `RAPID_MOVE_WS_STALE_SECONDS` | 10 |
+| `RAPID_MOVE_MAX_LAST_MARK_DEVIATION_PERCENT` | 2 |
+| `RAPID_MOVE_MIN_TOP_BOOK_NOTIONAL` | 10,000 USDT |
+| `RAPID_MOVE_VERIFICATION_CONCURRENCY` | 4 |
+| `RAPID_MOVE_PENDING_QUEUE_CAPACITY` | 100 |
+| `RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE` | 6 |
+
+Thay đổi threshold production phải cập nhật tài liệu, fixture/golden test và được duyệt; không tự điều chỉnh dựa trên lịch sử.
+
+### 16.4. Confirmation và REST verification gates
+
+Chạm threshold WebSocket mới chỉ tạo `pending event`. Chỉ gửi Telegram khi:
+
+1. Có tối thiểu `RAPID_MOVE_CONFIRMATION_UPDATES` observation hợp lệ liên tiếp vẫn cùng chiều và vẫn đạt threshold; không chấp nhận spike một tick.
+2. Symbol vẫn thuộc universe hợp lệ tại thời điểm xác minh.
+3. Public REST `bookTicker` xác nhận bid/ask hợp lệ, spread `<= MAX_SPREAD_BPS` và snapshot không stale.
+4. Public REST `premiumIndex` xác nhận Mark Price hợp lệ, không stale và `abs(Last-Mark)/Mark × 100 <= RAPID_MOVE_MAX_LAST_MARK_DEVIATION_PERCENT`.
+5. `Top-book Notional >= RAPID_MOVE_MIN_TOP_BOOK_NOTIONAL` để loại chuyển động trên sổ lệnh quá mỏng.
+6. Alert đầu tiên chỉ dùng dữ liệu nhanh bắt buộc. Volume 1m, RVOL, Trade Activity, OI và Funding không phải verification gate và không xuất hiện trong baseline alert đầu tiên; tránh tăng latency hoặc biến dữ liệu chậm thành dữ liệu “tức thời”.
+7. Toàn bộ verification hoàn tất trong deadline ngắn của alert. Timeout, 429/418, schema mismatch hoặc dữ liệu mâu thuẫn phải fail-closed: không gửi rapid alert.
+
+REST verification chỉ chạy cho pending event, không polling toàn bộ universe mỗi tick. Phải có concurrency, request-weight budget và cooldown riêng để alert storm không làm cạn budget của báo cáo 5 phút; Periodic Opportunity Report được ưu tiên tài nguyên.
+
+Pending verification queue có tối đa 100 event và tối đa 4 verification chạy đồng thời. Event mới cùng `(symbol, direction, level)` được coalesce với event đang chờ. Khi đầy queue, ưu tiên CRITICAL, sau đó event có `abs(Rapid Return)` lớn hơn; event bị drop phải tăng operational counter. Telegram Rapid Move tối đa 6 alert/phút toàn bot; CRITICAL được ưu tiên nhưng không vượt hard cap.
+
+### 16.5. State machine và chống spam
+
+State Rapid Move được quản lý riêng theo `(symbol, direction)`:
+
+- `IDLE`: chưa có sự kiện hoạt động.
+- `PENDING_EXTREME` hoặc `PENDING_CRITICAL`: WebSocket đã chạm threshold, đang confirmation/REST verification.
+- `ALERTED_EXTREME`: đã gửi cảnh báo mức 15%.
+- `ALERTED_CRITICAL`: đã gửi mức 20%.
+- `COOLDOWN`: không gửi lại cùng symbol và cùng chiều trong 5 phút.
+
+Quy tắc:
+
+- `15% → 16% → 17%` chỉ gửi một EXTREME alert.
+- Trong cooldown, `EXTREME → CRITICAL` được phép gửi đúng một alert nâng cấp.
+- Cùng level, cùng symbol, cùng chiều không gửi lại trong cooldown.
+- Chiều ngược lại được quản lý độc lập nhưng vẫn phải qua confirmation và verification đầy đủ.
+- State chỉ reset/re-arm sau khi `abs(Rapid Return 60s) < RAPID_MOVE_RESET_PERCENT` hoặc cooldown kết thúc và điều kiện reset đã thỏa.
+- Telegram send fail không chuyển state thành ALERTED; retry tuân thủ Telegram policy và không làm ảnh hưởng state của báo cáo định kỳ.
+- Restart/reconnect xóa rolling state; phải warm-up lại, không backfill và không phát alert từ khoảng trống dữ liệu.
+
+### 16.6. Telegram output
+
+Mỗi Rapid Move Alert là một thông báo riêng, không gộp vào Top 3 report và không bắt buộc chờ mốc 5 phút. Nội dung tối thiểu:
+
+- Loại thông báo `BIẾN ĐỘNG GIÁ ĐỘT NGỘT`.
+- Symbol và mô tả `TĂNG MẠNH` hoặc `GIẢM MẠNH`.
+- Level `EXTREME` hoặc `CRITICAL`.
+- Rapid Return 60s và, nếu đủ dữ liệu, Return 30s.
+- Last Price, Mark Price, spread và data age.
+- Event time theo UTC và `Asia/Bangkok`.
+- Link Binance Futures đã validate.
+- Disclaimer: “Cảnh báo biến động đã quan sát, không phải khuyến nghị giao dịch.”
+
+Ví dụ:
+
+```text
+BIẾN ĐỘNG GIÁ ĐỘT NGỘT | EXTREME
+SOLUSDT — TĂNG MẠNH
+Thay đổi rolling 60s: +17.82% | 30s: +11.46%
+Last: 184.25 | Mark: 183.91 | Spread: 1.2 bps
+Phát hiện: 10:01:18 ICT | Data age: 1s
+https://www.binance.com/en/futures/SOLUSDT
+Cảnh báo biến động đã quan sát, không phải khuyến nghị giao dịch.
+```
+
+Renderer áp dụng cùng HTML escaping, secret redaction và giới hạn Telegram như report định kỳ. Không dùng wording dự đoán, xác suất thắng hoặc hàm ý đặt lệnh.
+
+### 16.7. Resilience và cô lập lỗi
+
+- WebSocket disconnect phải reconnect với bounded exponential backoff và jitter.
+- Sau reconnect phải resubscribe/khôi phục stream, xóa buffer không liên tục và warm-up 60 giây.
+- Heartbeat/ping-pong và stale-event watchdog phát hiện kết nối treo.
+- Một symbol malformed chỉ quarantine symbol đó; lỗi diện rộng làm Rapid Move Alert degraded nhưng không dừng report 5 phút.
+- Alert storm phải có global concurrency/rate limit và bounded pending queue. Khi quá tải, drop/coalesce event theo symbol/level có metric rõ ràng; không tạo unbounded task/memory.
+- Không lưu dài hạn tick, rolling buffer, rapid-event history hoặc alert history. Operational counters không chứa raw price history hay secret.
+
+### 16.8. Tiêu chí chấp nhận Rapid Move Alert
+
+- Boundary đúng cho `14.999%/15.000%/15.001%` và `19.999%/20.000%/20.001%`, ở cả chiều tăng và giảm.
+- Rolling 60 giây dùng event time đúng, không phụ thuộc candle boundary; xử lý duplicate/out-of-order/stale/future events.
+- Spike một tick, invalid price, spread rộng, Last/Mark deviation lớn hoặc REST stale không tạo alert.
+- Confirmation đủ ba update mới gửi; cùng level không duplicate; EXTREME được nâng cấp CRITICAL đúng một lần.
+- Cooldown/reset/re-arm, opposite direction, Telegram failure, restart và reconnect có kết quả deterministic.
+- Reconnect không tạo alert giả và luôn warm-up đủ cửa sổ.
+- Alert storm giữ bounded tasks/memory/request weight; báo cáo Top 3 vẫn chạy đúng lịch và được ưu tiên.
+- Nội dung cảnh báo tăng/giảm đối xứng, có dấu, timestamp, verification fields và disclaimer; không có LONG/SHORT/BUY/SELL.
+- Test chứng minh lỗi Rapid Move pipeline không thay đổi Opportunity Score, Top 3 state/streak hoặc periodic report delivery.
+
+## 17. Quyết định đã duyệt cho Rapid Move Alert
+
+Chủ dự án duyệt ngày 2026-12-04 (Asia/Bangkok):
+
+1. Detection dùng `wss://fstream.binance.com/market/ws/!miniTicker@arr`; `E` là event time, `s` là symbol, `c` là Last Price.
+2. Last–Mark deviation tối đa 2%.
+3. Minimum Top-book Notional là 10,000 USDT.
+4. Verification concurrency 4, pending queue 100, Telegram cap 6 rapid alert/phút.
+5. Alert đầu tiên chỉ có Rapid Return, Last, Mark, Spread, Top-book Notional, timestamp/data age và link; không chờ OI/Volume/RVOL/Trade Activity/Funding.
+
+## 18. Tham chiếu chính thức
 
 - [Binance USDⓈ-M Futures REST market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)
+- [Binance USDⓈ-M Futures WebSocket market streams](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect)
+- [Binance live subscribe/unsubscribe](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Live-Subscribing-Unsubscribing-to-streams)
+- [Binance WebSocket base URL split/migration](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Important-WebSocket-Change-Notice)
 - [Binance rate limits và reliability](https://developers.binance.com/en/docs/introduction)
