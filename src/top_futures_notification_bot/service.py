@@ -11,7 +11,7 @@ from typing import Any
 
 from .admin import AdminRecovery
 from .binance_http import BinanceHttpClient, HttpxTransport, IpBanCircuit
-from .config import Settings
+from .config import ConfigurationError, Settings
 from .logging_utils import add_rotating_file_handler, configure_logging
 from .orchestration import AdminPort, BatchOrchestrator, DeliveryPort, PipelinePort
 from .pipeline_adapter import ConcretePipelineAdapter, PipelinePolicy, ProductionPipelineSources
@@ -41,6 +41,7 @@ class Service:
     telegram_senders: tuple[TelegramSender, ...] = ()
     rapid_ws: Any | None = None
     rapid_coordinator: RapidCoordinator | None = None
+    trend_runtime: Any | None = None
 
     async def _close_once(self) -> None:
         if not self._closed:
@@ -59,14 +60,18 @@ class Service:
                 await self.rapid_coordinator.start()
             if self.rapid_ws is not None:
                 await self.rapid_ws.start()
+            if self.trend_runtime is not None:
+                await self.trend_runtime.start()
             await self.scheduler.serve()
         finally:
             await self._shutdown_rapid(10)
+            await self._shutdown_trend(10)
             await self._close_once()
 
     async def shutdown(self, *, timeout_seconds: float) -> None:
         await self.scheduler.shutdown(timeout_seconds=timeout_seconds)
         await self._shutdown_rapid(timeout_seconds)
+        await self._shutdown_trend(timeout_seconds)
         await self._close_once()
 
     async def _shutdown_rapid(self, timeout_seconds: float) -> None:
@@ -74,6 +79,10 @@ class Service:
             await self.rapid_ws.shutdown(timeout_seconds)
         if self.rapid_coordinator is not None:
             await self.rapid_coordinator.shutdown(timeout_seconds)
+
+    async def _shutdown_trend(self, timeout_seconds: float) -> None:
+        if self.trend_runtime is not None:
+            await self.trend_runtime.shutdown(timeout_seconds)
 
 
 def compose_service(
@@ -83,7 +92,12 @@ def compose_service(
     admin: AdminPort | None = None,
     log_path: Path | None = None,
     now_ms: Any = lambda: int(time.time() * 1000),
+    trend_runtime: Any | None = None,
 ) -> Service:
+    if (settings.trend_alert_enabled or settings.trend_shadow_enabled) and trend_runtime is None:
+        raise ConfigurationError(
+            "trend runtime requires an explicitly composed frozen T2 evaluator; current T2 is NO_GO"
+        )
     secrets = (
         settings.telegram_bot_token or "",
         settings.telegram_chat_id or "",
@@ -304,6 +318,7 @@ def compose_service(
         telegram_senders=tuple(telegram_senders),
         rapid_ws=rapid_ws,
         rapid_coordinator=rapid_coordinator,
+        trend_runtime=trend_runtime,
     )
 
 
