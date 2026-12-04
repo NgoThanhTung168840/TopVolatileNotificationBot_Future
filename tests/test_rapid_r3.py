@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from collections.abc import Callable
 from decimal import Decimal
+from typing import Any, overload
 
+from top_futures_notification_bot.binance_http import BatchDeadline
 from top_futures_notification_bot.config import ConfigurationError, Settings
 from top_futures_notification_bot.domain import ReasonCode
 from top_futures_notification_bot.rapid_alerting import (
     RapidCoordinator,
     RapidRateCap,
+    RapidSender,
     ResourceArbiter,
     render_rapid_alert,
 )
@@ -21,11 +25,15 @@ from top_futures_notification_bot.rapid_event_parser import RapidPriceObservatio
 from top_futures_notification_bot.rapid_queue import RapidPendingQueue
 from top_futures_notification_bot.rapid_state import (
     RapidStateAction,
+    RapidStateProjection,
     RapidStateStore,
     apply_reset_observation,
     project_alert,
 )
-from top_futures_notification_bot.rapid_verifier import RapidRestVerifier
+from top_futures_notification_bot.rapid_verifier import (
+    RapidRestVerifier,
+    RapidVerificationResult,
+)
 from top_futures_notification_bot.service import compose_service
 from top_futures_notification_bot.telegram import DeliveryResult
 
@@ -55,7 +63,7 @@ def pending(
     )
 
 
-def book(symbol: str = "BTCUSDT", *, bid: str = "119.98", ask: str = "120.02") -> dict:
+def book(symbol: str = "BTCUSDT", *, bid: str = "119.98", ask: str = "120.02") -> dict[str, object]:
     return {
         "symbol": symbol,
         "bidPrice": bid,
@@ -66,7 +74,7 @@ def book(symbol: str = "BTCUSDT", *, bid: str = "119.98", ask: str = "120.02") -
     }
 
 
-def premium(symbol: str = "BTCUSDT", *, mark: str = "120") -> dict:
+def premium(symbol: str = "BTCUSDT", *, mark: str = "120") -> dict[str, object]:
     return {
         "symbol": symbol,
         "markPrice": mark,
@@ -77,28 +85,35 @@ def premium(symbol: str = "BTCUSDT", *, mark: str = "120") -> dict:
 
 
 class FakeSource:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        books_payload: list[dict[str, object]] | None = None,
+        premiums_payload: list[dict[str, object]] | None = None,
+    ) -> None:
         self.book_calls = 0
         self.premium_calls = 0
+        self.books_payload = books_payload or [book()]
+        self.premiums_payload = premiums_payload or [premium()]
 
-    async def books(self, *, deadline):
+    async def books(self, *, deadline: BatchDeadline) -> list[dict[str, object]]:
         self.book_calls += 1
         await asyncio.sleep(0)
-        return [book()]
+        return self.books_payload
 
-    async def premiums(self, *, deadline):
+    async def premiums(self, *, deadline: BatchDeadline) -> list[dict[str, object]]:
         self.premium_calls += 1
         await asyncio.sleep(0)
-        return [premium()]
+        return self.premiums_payload
 
 
 class FakeSender:
-    def __init__(self, success: bool = True, callback=None) -> None:
+    def __init__(self, success: bool = True, callback: Callable[[], None] | None = None) -> None:
         self.success = success
         self.callback = callback
         self.calls = 0
 
-    async def send(self, parts, *, deadline):
+    async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
         self.calls += 1
         if self.callback is not None:
             self.callback()
@@ -110,10 +125,10 @@ class FakeAdmin:
         self.failures: list[ReasonCode] = []
         self.recoveries: list[ReasonCode] = []
 
-    async def notify(self, code, detail):
+    async def notify(self, code: ReasonCode, detail: str) -> None:
         self.failures.append(code)
 
-    async def recovered(self, previous):
+    async def recovered(self, previous: ReasonCode) -> None:
         self.recoveries.append(previous)
 
 
@@ -122,11 +137,11 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
         started = asyncio.Event()
 
         class BlockingSource:
-            async def books(self, *, deadline):
+            async def books(self, *, deadline: BatchDeadline) -> Any:
                 started.set()
                 await asyncio.Event().wait()
 
-            async def premiums(self, *, deadline):
+            async def premiums(self, *, deadline: BatchDeadline) -> Any:
                 raise AssertionError("premium must not start")
 
         verifier = RapidRestVerifier(
@@ -186,16 +201,14 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
             source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
         )
         self.assertIsNotNone((await verifier.verify(pending())).value)
-        source = FakeSource()
-        source.books = lambda **_kwargs: _value([book(bid="100", ask="101")])
+        source = FakeSource(books_payload=[book(bid="100", ask="101")])
         verifier = RapidRestVerifier(
             source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
         )
         self.assertEqual(
             (await verifier.verify(pending())).reason, ReasonCode.RAPID_SPREAD_TOO_WIDE
         )
-        source = FakeSource()
-        source.premiums = lambda **_kwargs: _value([premium(mark="117")])
+        source = FakeSource(premiums_payload=[premium(mark="117")])
         verifier = RapidRestVerifier(
             source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
         )
@@ -208,10 +221,7 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
         for bps, accepted in (("4.99", True), ("5", True), ("5.01", False)):
             bid = Decimal("120")
             ask = bid * (Decimal("20000") + Decimal(bps)) / (Decimal("20000") - Decimal(bps))
-            source = FakeSource()
-            source.books = lambda *, deadline, ask=ask, bid=bid: _value(
-                [book(bid=str(bid), ask=str(ask))]
-            )
+            source = FakeSource(books_payload=[book(bid=str(bid), ask=str(ask))])
             result = await RapidRestVerifier(
                 source=source,
                 universe=lambda: frozenset({"BTCUSDT"}),
@@ -223,12 +233,11 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
             ("10000", True),
             ("10000.01", True),
         ):
-            source = FakeSource()
             quantity = Decimal(notional) / Decimal("119.98")
             raw = book()
             raw["bidQty"] = str(quantity)
             raw["askQty"] = str(quantity)
-            source.books = lambda *, deadline, raw=raw: _value([raw])
+            source = FakeSource(books_payload=[raw])
             result = await RapidRestVerifier(
                 source=source,
                 universe=lambda: frozenset({"BTCUSDT"}),
@@ -237,8 +246,7 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.value is not None, accepted)
         for deviation, accepted in (("1.999", True), ("2", True), ("2.001", False)):
             mark = Decimal("120") / (Decimal("1") + Decimal(deviation) / Decimal("100"))
-            source = FakeSource()
-            source.premiums = lambda *, deadline, mark=mark: _value([premium(mark=str(mark))])
+            source = FakeSource(premiums_payload=[premium(mark=str(mark))])
             result = await RapidRestVerifier(
                 source=source,
                 universe=lambda: frozenset({"BTCUSDT"}),
@@ -273,7 +281,19 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RapidR3CoordinatorTests(unittest.IsolatedAsyncioTestCase):
-    async def make_coordinator(self, *, dry_run: bool = False, sender=None):
+    @overload
+    async def make_coordinator(
+        self, *, dry_run: bool = False, sender: None = None
+    ) -> tuple[RapidCoordinator, RapidStateStore, FakeSender]: ...
+
+    @overload
+    async def make_coordinator(
+        self, *, dry_run: bool = False, sender: RapidSender
+    ) -> tuple[RapidCoordinator, RapidStateStore, RapidSender]: ...
+
+    async def make_coordinator(
+        self, *, dry_run: bool = False, sender: RapidSender | None = None
+    ) -> tuple[RapidCoordinator, RapidStateStore, RapidSender]:
         queue = RapidPendingQueue()
         queue.offer(pending())
         verifier = RapidRestVerifier(
@@ -309,7 +329,9 @@ class RapidR3CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         started, release = asyncio.Event(), asyncio.Event()
 
         class BlockingSender:
-            async def send(self, parts, *, deadline):
+            async def send(
+                self, parts: tuple[str, ...], *, deadline: BatchDeadline
+            ) -> DeliveryResult:
                 started.set()
                 await release.wait()
                 return DeliveryResult(True, len(parts), len(parts))
@@ -383,7 +405,11 @@ class RapidR3CoordinatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_r3_sta_coalesce_during_send_commits_actual_sent_claim(self) -> None:
         coordinator, state, _ = await self.make_coordinator()
         replacement = pending(event_time_ms=NOW + 1)
-        coordinator.sender = FakeSender(callback=lambda: coordinator.queue.offer(replacement))
+
+        def offer_replacement() -> None:
+            coordinator.queue.offer(replacement)
+
+        coordinator.sender = FakeSender(callback=offer_replacement)
         self.assertIsNone(await coordinator.process_one())
         snapshot = state.snapshot()
         committed = snapshot.states[("BTCUSDT", RapidDirection.UP)]
@@ -459,7 +485,7 @@ class RapidR3RendererTests(unittest.TestCase):
         class ContendedStore(RapidStateStore):
             failures = 0
 
-            def commit(self, projection):
+            def commit(self, projection: RapidStateProjection) -> bool:
                 if self.failures:
                     self.failures -= 1
                     return False
@@ -549,7 +575,7 @@ class RapidR3RendererTests(unittest.TestCase):
         self.assertIsNone(service.rapid_coordinator)
 
     def test_rm_g06_neutral_required_fields_and_no_slow_data(self) -> None:
-        async def verify():
+        async def verify() -> RapidVerificationResult:
             verifier = RapidRestVerifier(
                 source=FakeSource(),
                 universe=lambda: frozenset({"BTCUSDT"}),
@@ -564,7 +590,3 @@ class RapidR3RendererTests(unittest.TestCase):
             self.assertIn(field, rendered)
         for forbidden in ("LONG", "SHORT", "BUY", "SELL", "Funding", "Open Interest"):
             self.assertNotIn(forbidden, rendered)
-
-
-async def _value(value):
-    return value
