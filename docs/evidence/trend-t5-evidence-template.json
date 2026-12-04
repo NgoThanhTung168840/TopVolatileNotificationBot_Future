@@ -1,0 +1,15 @@
+{
+  "schema_version": "trend-t5-evidence-v1",
+  "commit_sha": null,
+  "config_fingerprint": null,
+  "production_decision": "NO_GO",
+  "gates": [
+    {"id": "G1_REPOSITORY", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "T1-T4 candidate not integrated."},
+    {"id": "G2_SHADOW_24H", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires 24 real wall-clock hours."},
+    {"id": "G3_LIVE_RECONCILIATION", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires at least 30 live reviewed candidates."},
+    {"id": "G4_TELEGRAM_CANARY", "status": "BLOCKED", "artifact_sha256": null, "reviewer": null, "notes": "Test-chat token and explicit approval not supplied."},
+    {"id": "G5_FAULT_ROLLBACK", "status": "NOT_RUN", "artifact_sha256": null, "reviewer": null, "notes": "Requires integrated T4 runtime."},
+    {"id": "G6_PILOT_3_7D", "status": "BLOCKED", "artifact_sha256": null, "reviewer": null, "notes": "Blocked on G1-G5 PASS and real elapsed pilot time."},
+    {"id": "G7_OWNER_APPROVAL", "status": "BLOCKED", "artifact_sha256": null, "reviewer": null, "notes": "Production approval not granted."}
+  ]
+}
