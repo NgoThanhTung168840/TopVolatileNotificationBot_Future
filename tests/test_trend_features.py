@@ -13,6 +13,8 @@ from top_futures_notification_bot.trend_features import (
     TrendFeatureError,
     TrendFeatureEvaluation,
     TrendFeatureReason,
+    _quality,
+    _structure,
     evaluate_trend_features,
 )
 
@@ -192,3 +194,93 @@ def test_t1_rvol_activity_and_unavailable_baseline() -> None:
     unavailable = evaluate(zero).window(5)
     assert unavailable.rvol is None
     assert unavailable.activity_ratio is None
+
+
+def test_t1_tick_floor_is_computed_from_each_window_c0() -> None:
+    result = evaluate(candles(), tick="1")
+    floors = [result.window(size).tick_floor for size in (5, 10, 15)]
+    assert floors[0] < floors[1] < floors[2]
+    for size in (5, 10, 15):
+        window = result.window(size)
+        assert window.sigma_1m == window.tick_floor
+
+
+def test_t1_geometric_ols_has_hand_oracle_beta_and_fit() -> None:
+    result = evaluate(candles(evaluation_steps=[Decimal("0.01")] * 14))
+    expected_beta = math.log(1.01)
+    for window in result.windows:
+        assert window.beta == pytest.approx(expected_beta, abs=1e-12)
+        assert window.r_squared == pytest.approx(1.0, abs=1e-12)
+        assert window.projected_move == pytest.approx(
+            math.expm1(expected_beta * (window.minutes - 1)), abs=1e-12
+        )
+
+
+@pytest.mark.parametrize("field", ["open", "high", "low", "close", "quote_volume"])
+@pytest.mark.parametrize("value", [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")])
+def test_t1_rejects_nonfinite_market_decimals(field: str, value: Decimal) -> None:
+    items = candles()
+    broken = (*items[:-1], replace(items[-1], **{field: value}))  # type: ignore[arg-type]
+    with pytest.raises(TrendFeatureError) as caught:
+        evaluate(broken)
+    assert caught.value.reason is TrendFeatureReason.INVALID_OHLC
+
+
+@pytest.mark.parametrize("tick", ["NaN", "Infinity", "-Infinity"])
+def test_t1_rejects_nonfinite_tick_size(tick: str) -> None:
+    with pytest.raises(ValueError, match="tick_size"):
+        evaluate(candles(), tick=tick)
+
+
+@pytest.mark.parametrize("field", ["open_time_ms", "close_time_ms", "source_event_time_ms"])
+def test_t1_rejects_boolean_timestamps(field: str) -> None:
+    items = candles()
+    broken = (*items[:-1], replace(items[-1], **{field: True}))  # type: ignore[arg-type]
+    with pytest.raises(TrendFeatureError) as caught:
+        evaluate_trend_features(
+            broken,
+            evaluation_time_ms=items[-1].close_time_ms,
+            tick_size=Decimal("0.0001"),
+        )
+    assert caught.value.reason is TrendFeatureReason.OPEN_OR_FUTURE_CANDLE
+
+
+def test_t1_rejects_boolean_evaluation_time() -> None:
+    with pytest.raises(ValueError, match="evaluation_time_ms"):
+        evaluate_trend_features(candles(), evaluation_time_ms=True, tick_size=Decimal("0.01"))
+
+
+@pytest.mark.parametrize("value", [True, "12", 1.5])
+def test_t1_rejects_invalid_trade_count_types(value: object) -> None:
+    items = candles()
+    broken = (*items[:-1], replace(items[-1], trade_count=value))  # type: ignore[arg-type]
+    with pytest.raises(TrendFeatureError) as caught:
+        evaluate(broken)
+    assert caught.value.reason is TrendFeatureReason.INVALID_OHLC
+
+
+def test_t1_down_structure_equality_and_ties() -> None:
+    steps = [Decimal("-0.01"), Decimal(0), Decimal("-0.01")] * 4 + [Decimal("-0.01")] * 2
+    result = evaluate(candles(evaluation_steps=steps)).window(15)
+    assert result.direction is TrendDirection.DOWN
+    assert result.progressive_close_ratio == Decimal(10) / Decimal(14)
+    assert Decimal(0) <= result.structure <= Decimal(1)
+
+    base = candles()[-3:]
+    explicit = tuple(
+        replace(
+            candle,
+            high=Decimal(110),
+            low=Decimal(100 - index),
+            open=Decimal(105 - index),
+            close=Decimal(104 - index),
+        )
+        for index, candle in enumerate(base)
+    )
+    assert _structure(explicit, TrendDirection.DOWN) == 1
+
+
+def test_t1_pullback_and_contribution_hand_oracle() -> None:
+    contribution, pullback = _quality([Decimal(100), Decimal(110), Decimal(105)], TrendDirection.UP)
+    assert contribution == 2
+    assert pullback == 1

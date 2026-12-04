@@ -61,6 +61,8 @@ class TrendWindowFeatures:
     beta: float
     r_squared: float
     projected_move: float
+    sigma_1m: float
+    tick_floor: float
     slope_strength: float
     return_vol_strength: float
     directional_efficiency: Decimal
@@ -79,8 +81,7 @@ class TrendFeatureEvaluation:
     symbol: str
     evaluation_time_ms: int
     final_open_time_ms: int
-    sigma_1m: float
-    tick_floor: float
+    raw_sigma_1m: float
     windows: tuple[TrendWindowFeatures, ...]
 
     def window(self, minutes: int) -> TrendWindowFeatures:
@@ -95,9 +96,19 @@ def evaluate_trend_features(
 ) -> TrendFeatureEvaluation:
     """Evaluate the latest causal 75-candle slice without thresholds or state."""
 
-    if tick_size <= 0:
+    if not isinstance(evaluation_time_ms, int) or isinstance(evaluation_time_ms, bool):
+        raise ValueError("evaluation_time_ms must be an integer")
+    if not tick_size.is_finite() or tick_size <= 0:
         raise ValueError("tick_size must be positive")
-    eligible = tuple(candle for candle in candles if candle.close_time_ms <= evaluation_time_ms)
+    eligible_items: list[TrendCandle] = []
+    for candle in candles:
+        if not isinstance(candle.close_time_ms, int) or isinstance(candle.close_time_ms, bool):
+            raise TrendFeatureError(
+                TrendFeatureReason.OPEN_OR_FUTURE_CANDLE, "close time must be an integer"
+            )
+        if candle.close_time_ms <= evaluation_time_ms:
+            eligible_items.append(candle)
+    eligible = tuple(eligible_items)
     if len(eligible) < WARMUP_CANDLES:
         raise TrendFeatureError(
             TrendFeatureReason.INSUFFICIENT_WARMUP, "at least 75 closed candles are required"
@@ -106,7 +117,7 @@ def evaluate_trend_features(
     _validate_series(selected, evaluation_time_ms=evaluation_time_ms)
     baseline, evaluation = selected[:BASELINE_CANDLES], selected[BASELINE_CANDLES:]
     baseline_returns = [
-        math.log(float(current.close)) - math.log(float(previous.close))
+        _log_price(current.close) - _log_price(previous.close)
         for previous, current in pairwise(baseline)
     ]
     if len(baseline_returns) != 59:
@@ -116,22 +127,19 @@ def evaluate_trend_features(
     center = statistics.median(baseline_returns)
     mad = statistics.median(abs(item - center) for item in baseline_returns)
     raw_sigma = MAD_SCALE * mad
-    reference_price = evaluation[-15].close
-    tick_floor = float(tick_size / reference_price)
-    sigma = max(raw_sigma, tick_floor)
-    if not math.isfinite(sigma) or sigma <= 0:
+    if not math.isfinite(raw_sigma) or raw_sigma < 0:
         raise TrendFeatureError(
             TrendFeatureReason.BASELINE_UNAVAILABLE, "volatility baseline is unavailable"
         )
     windows = tuple(
-        _window_features(evaluation[-size:], baseline, sigma=sigma) for size in WINDOW_SIZES
+        _window_features(evaluation[-size:], baseline, raw_sigma=raw_sigma, tick_size=tick_size)
+        for size in WINDOW_SIZES
     )
     return TrendFeatureEvaluation(
         symbol=selected[0].symbol,
         evaluation_time_ms=evaluation_time_ms,
         final_open_time_ms=selected[-1].open_time_ms,
-        sigma_1m=sigma,
-        tick_floor=tick_floor,
+        raw_sigma_1m=raw_sigma,
         windows=windows,
     )
 
@@ -144,6 +152,17 @@ def _validate_series(candles: Sequence[TrendCandle], *, evaluation_time_ms: int)
     if len(opens) != len(set(opens)):
         raise TrendFeatureError(TrendFeatureReason.DUPLICATE_CANDLE, "duplicate open time")
     for candle in candles:
+        if any(
+            isinstance(value, bool) or not isinstance(value, int)
+            for value in (
+                candle.open_time_ms,
+                candle.close_time_ms,
+                candle.source_event_time_ms,
+            )
+        ):
+            raise TrendFeatureError(
+                TrendFeatureReason.OPEN_OR_FUTURE_CANDLE, "timestamps must be integers"
+            )
         if (
             candle.open_time_ms % MINUTE_MS != 0
             or candle.close_time_ms != candle.open_time_ms + MINUTE_MS - 1
@@ -158,10 +177,21 @@ def _validate_series(candles: Sequence[TrendCandle], *, evaluation_time_ms: int)
                 TrendFeatureReason.OPEN_OR_FUTURE_CANDLE, "open or future candle"
             )
         if (
-            min(candle.open, candle.high, candle.low, candle.close) <= 0
+            not all(
+                value.is_finite()
+                for value in (
+                    candle.open,
+                    candle.high,
+                    candle.low,
+                    candle.close,
+                    candle.quote_volume,
+                )
+            )
+            or min(candle.open, candle.high, candle.low, candle.close) <= 0
             or candle.high < max(candle.open, candle.close, candle.low)
             or candle.low > min(candle.open, candle.close, candle.high)
             or candle.quote_volume < 0
+            or not isinstance(candle.trade_count, int)
             or isinstance(candle.trade_count, bool)
             or candle.trade_count < 0
         ):
@@ -172,11 +202,15 @@ def _validate_series(candles: Sequence[TrendCandle], *, evaluation_time_ms: int)
 
 
 def _window_features(
-    window: Sequence[TrendCandle], baseline: Sequence[TrendCandle], *, sigma: float
+    window: Sequence[TrendCandle],
+    baseline: Sequence[TrendCandle],
+    *,
+    raw_sigma: float,
+    tick_size: Decimal,
 ) -> TrendWindowFeatures:
     size = len(window)
     closes = [candle.close for candle in window]
-    logs = [math.log(float(value)) for value in closes]
+    logs = [_log_price(value) for value in closes]
     net_log_return = logs[-1] - logs[0]
     direction = (
         TrendDirection.UP
@@ -186,10 +220,33 @@ def _window_features(
         else TrendDirection.NEUTRAL
     )
     beta, r_squared = _ols(logs)
-    projected_move = math.expm1(abs(beta) * (size - 1))
+    try:
+        projected_move = math.expm1(abs(beta) * (size - 1))
+    except OverflowError as exc:
+        raise TrendFeatureError(
+            TrendFeatureReason.INVALID_OHLC, "projected move overflowed"
+        ) from exc
+    tick_floor = float(tick_size / closes[0])
+    sigma = max(raw_sigma, tick_floor)
+    if not math.isfinite(sigma) or sigma <= 0:
+        raise TrendFeatureError(
+            TrendFeatureReason.BASELINE_UNAVAILABLE, "window volatility baseline is unavailable"
+        )
     denominator = sigma * math.sqrt(size - 1)
     slope_strength = projected_move / denominator
     return_strength = abs(net_log_return) / denominator
+    if not all(
+        math.isfinite(value)
+        for value in (
+            net_log_return,
+            beta,
+            r_squared,
+            projected_move,
+            slope_strength,
+            return_strength,
+        )
+    ):
+        raise TrendFeatureError(TrendFeatureReason.INVALID_OHLC, "non-finite float feature")
     steps = [current - previous for previous, current in pairwise(closes)]
     path = sum((abs(item) for item in steps), Decimal(0))
     net_move = abs(closes[-1] - closes[0])
@@ -215,6 +272,8 @@ def _window_features(
         beta=beta,
         r_squared=r_squared,
         projected_move=projected_move,
+        sigma_1m=sigma,
+        tick_floor=tick_floor,
         slope_strength=slope_strength,
         return_vol_strength=return_strength,
         directional_efficiency=efficiency,
@@ -227,6 +286,16 @@ def _window_features(
         rvol=rvol,
         activity_ratio=activity,
     )
+
+
+def _log_price(value: Decimal) -> float:
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise TrendFeatureError(TrendFeatureReason.INVALID_OHLC, "price is not float-finite")
+    result = math.log(numeric)
+    if not math.isfinite(result):
+        raise TrendFeatureError(TrendFeatureReason.INVALID_OHLC, "log price is not finite")
+    return result
 
 
 def _ols(values: Sequence[float]) -> tuple[float, float]:
