@@ -112,8 +112,9 @@ class TrendPendingQueue:
 
     def invalidate_generation(self, generation: int) -> None:
         for symbol, (candidate, _) in tuple(self._items.items()):
-            if candidate.generation != generation and symbol not in self._leased:
+            if candidate.generation != generation:
                 del self._items[symbol]
+                self._leased.discard(symbol)
 
     def __len__(self) -> int:
         return len(self._items)

@@ -179,8 +179,15 @@ class TrendRuntime:
         queue_capacity: int = 100,
         rate_cap: RapidRateCap | None = None,
         verification_deadline_seconds: float = 8,
+        policy_hash: str = "0" * 64,
     ) -> None:
-        if worker_count <= 0 or worker_count > 4 or verification_deadline_seconds <= 0:
+        if (
+            worker_count <= 0
+            or worker_count > 4
+            or verification_deadline_seconds <= 0
+            or len(policy_hash) != 64
+            or any(character not in "0123456789abcdefABCDEF" for character in policy_hash)
+        ):
             raise ValueError("invalid trend runtime limits")
         policy.validate()
         self.enabled, self.shadow = enabled, shadow
@@ -192,6 +199,7 @@ class TrendRuntime:
         )
         self._arbiter, self._universe = arbiter, universe
         self._worker_count, self._deadline = worker_count, verification_deadline_seconds
+        self._policy_hash = policy_hash.lower()
         self._queue, self._buffers, self._states = (
             TrendPendingQueue(queue_capacity),
             TrendClosedCandleBuffer(),
@@ -201,6 +209,22 @@ class TrendRuntime:
         self._wake, self._stop = asyncio.Event(), asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
         self._counters = TrendRuntimeCounters()
+
+    def validate_composition(
+        self,
+        *,
+        alert_enabled: bool,
+        shadow_enabled: bool,
+        policy_hash: str | None,
+        arbiter: ResourceArbiter,
+    ) -> None:
+        """Reject mode, artifact or resource-isolation injection mismatches."""
+        if not self.enabled or self.shadow != shadow_enabled or alert_enabled == shadow_enabled:
+            raise ValueError("trend runtime mode does not match validated settings")
+        if alert_enabled and (policy_hash is None or policy_hash.lower() != self._policy_hash):
+            raise ValueError("trend runtime policy hash does not match the approved artifact")
+        if self._arbiter is not arbiter:
+            raise ValueError("trend runtime must share the periodic resource arbiter")
 
     def health_snapshot(self) -> TrendRuntimeHealth:
         return TrendRuntimeHealth(
@@ -278,10 +302,11 @@ class TrendRuntime:
 
     async def _worker(self) -> None:
         while not self._stop.is_set():
+            self._wake.clear()
             lease = self._queue.lease()
             if lease is None:
-                self._wake.clear()
-                await self._wake.wait()
+                if len(self._queue) == 0:
+                    await self._wake.wait()
                 continue
             try:
                 async with self._arbiter.background_slot() as allowed:
@@ -298,6 +323,12 @@ class TrendRuntime:
                     continue
                 self._counters = replace(self._counters, verified=self._counters.verified + 1)
                 if not await self._rate.reserve():
+                    self._queue.complete(lease)
+                    continue
+                if (
+                    self._buffers.generation != lease.candidate.generation
+                    or not self._queue.is_current(lease)
+                ):
                     self._queue.complete(lease)
                     continue
                 expected = self._states.get(lease.candidate.symbol, lease.candidate.generation)

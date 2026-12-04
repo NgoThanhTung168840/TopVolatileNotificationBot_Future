@@ -20,6 +20,14 @@ not invent thresholds and does not instantiate a production trend runtime in
 `compose_service`. `TREND_ALERT_ENABLED=true` continues to fail configuration unless
 an artifact with the exact SHA-256, schema and `GO` decision is supplied.
 
+The present T2 artifact contract serializes lifecycle thresholds only; it does not
+serialize the frozen bucket boundaries, empirical CDFs, veto policy and execution
+policy required to reconstruct `score_trend`. Consequently an end-to-end production
+WebSocket subscription cannot be truthfully composed yet. Passing an arbitrary
+runtime is rejected unless its immutable mode, policy hash and shared periodic
+arbiter match the validated composition; under the current NO_GO state no injected
+runtime is accepted as a production substitute.
+
 The runtime accepts a `TrendEvaluator` only through explicit composition. T5 may use
 this seam for shadow collection after a reviewed evaluator artifact exists.
 

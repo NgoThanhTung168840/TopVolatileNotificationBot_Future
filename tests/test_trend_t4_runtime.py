@@ -9,7 +9,7 @@ from top_futures_notification_bot.rapid_alerting import ResourceArbiter
 from top_futures_notification_bot.service import compose_service
 from top_futures_notification_bot.telegram import DeliveryResult
 from top_futures_notification_bot.trend_features import TrendCandle, TrendDirection
-from top_futures_notification_bot.trend_queue import TrendCandidate
+from top_futures_notification_bot.trend_queue import TrendCandidate, TrendPendingQueue
 from top_futures_notification_bot.trend_runtime import (
     TrendClosedCandleBuffer,
     TrendEvaluation,
@@ -114,6 +114,21 @@ def test_disabled_runtime_is_observationally_inert() -> None:
 def test_composition_fails_closed_without_frozen_t2_evaluator() -> None:
     with pytest.raises(ConfigurationError, match="current T2 is NO_GO"):
         compose_service(Settings(trend_shadow_enabled=True))
+
+    with pytest.raises(ConfigurationError, match="requires an explicit trend mode"):
+        compose_service(Settings(), trend_runtime=object())
+
+
+def test_generation_reset_invalidates_a_leased_candidate() -> None:
+    queue = TrendPendingQueue()
+    candidate = TrendCandidate(
+        "ABCUSDT", TrendDirection.UP, BASE + 59_999, 1, 70, HASH, BASE, BASE + 59_999
+    )
+    assert queue.put(candidate)
+    lease = queue.lease()
+    assert lease is not None
+    queue.invalidate_generation(2)
+    assert not queue.is_current(lease) and len(queue) == 0
 
 
 def test_shadow_advances_lifecycle_without_rest_or_telegram() -> None:

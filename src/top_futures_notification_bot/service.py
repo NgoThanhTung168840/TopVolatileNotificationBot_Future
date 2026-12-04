@@ -94,10 +94,13 @@ def compose_service(
     now_ms: Any = lambda: int(time.time() * 1000),
     trend_runtime: Any | None = None,
 ) -> Service:
-    if (settings.trend_alert_enabled or settings.trend_shadow_enabled) and trend_runtime is None:
+    trend_requested = settings.trend_alert_enabled or settings.trend_shadow_enabled
+    if trend_requested and trend_runtime is None:
         raise ConfigurationError(
             "trend runtime requires an explicitly composed frozen T2 evaluator; current T2 is NO_GO"
         )
+    if not trend_requested and trend_runtime is not None:
+        raise ConfigurationError("injected trend runtime requires an explicit trend mode")
     secrets = (
         settings.telegram_bot_token or "",
         settings.telegram_chat_id or "",
@@ -192,6 +195,16 @@ def compose_service(
         rapid_concurrency=settings.rapid_verification_concurrency,
         rapid_budget_allowed=rapid_headroom,
     )
+    if trend_runtime is not None:
+        try:
+            trend_runtime.validate_composition(
+                alert_enabled=settings.trend_alert_enabled,
+                shadow_enabled=settings.trend_shadow_enabled,
+                policy_hash=settings.trend_calibration_artifact_sha256,
+                arbiter=resource_arbiter,
+            )
+        except (AttributeError, ValueError) as exc:
+            raise ConfigurationError(f"invalid trend runtime composition: {exc}") from exc
     sources = ProductionPipelineSources(
         client=client,
         governor=governor,
