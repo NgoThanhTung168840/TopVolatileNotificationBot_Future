@@ -221,6 +221,9 @@ tempCodeRunnerFile.py
 # T0 raw public market captures and reviewer working packets
 .t0-data/
 
+# T2.1 bounded public execution/candle captures
+.t2-data/
+
 # Ruff stuff:
 .ruff_cache/
 
