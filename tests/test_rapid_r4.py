@@ -310,6 +310,27 @@ class RecordingSender:
         return DeliveryResult(True, len(parts), len(parts))
 
 
+class SelectiveFailureSender(RecordingSender):
+    def __init__(self, *, fail_rapid: bool, ambiguous: bool = False) -> None:
+        super().__init__()
+        self.fail_rapid, self.ambiguous = fail_rapid, ambiguous
+
+    async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
+        deadline.remaining()
+        self.groups.append(parts)
+        is_rapid = any("Rapid Move Alert" in part for part in parts)
+        if self.fail_rapid and is_rapid:
+            return DeliveryResult(
+                False,
+                0,
+                len(parts),
+                1,
+                self.ambiguous,
+                "AMBIGUOUS_TIMEOUT" if self.ambiguous else "TELEGRAM_429",
+            )
+        return DeliveryResult(True, len(parts), len(parts))
+
+
 class ArbitratedConcretePipeline:
     def __init__(self, arbiter: ResourceArbiter, pipeline: ConcretePipelineAdapter) -> None:
         self.arbiter, self.pipeline = arbiter, pipeline
@@ -496,6 +517,129 @@ def production_periodic_pipeline(
 
 
 class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_r4_flt_concurrent_periodic_isolation_exact_control(self) -> None:
+        cases: tuple[tuple[str, Exception | None, bool, ReasonCode], ...] = (
+            ("rest_timeout", TimeoutError(), False, ReasonCode.RAPID_VERIFY_TIMEOUT),
+            ("rest_429", RateLimited(1), False, ReasonCode.RAPID_RATE_LIMITED),
+            ("rest_418", IpBanned(60), False, ReasonCode.RAPID_BANNED_418),
+            ("telegram_failed", None, False, ReasonCode.RAPID_TELEGRAM_FAILED),
+            ("telegram_ambiguous", None, True, ReasonCode.RAPID_TELEGRAM_FAILED),
+        )
+        for name, rest_failure, ambiguous, expected_reason in cases:
+            arbiter = ResourceArbiter(rapid_concurrency=4)
+            sender = SelectiveFailureSender(fail_rapid=rest_failure is None, ambiguous=ambiguous)
+            serialized = SerializedSender(sender)
+            periodic_state = ReportState()
+            clock = AcceleratedClock(NOW)
+            pipeline, periodic_client, periodic_governor = production_periodic_pipeline(
+                clock, arbiter
+            )
+            scheduler = Scheduler(
+                orchestrator=BatchOrchestrator(
+                    pipeline=pipeline,
+                    delivery=serialized,
+                    state=periodic_state,
+                    display_timezone="UTC",
+                ),
+                grace_seconds=0,
+                batch_timeout_seconds=5,
+                now_ms=clock.current_ms,
+                sleep=clock.sleep,
+            )
+
+            event = pending(1)
+            rapid_client: BinanceHttpClient | None = None
+            if rest_failure is not None:
+                rapid_source: Any = RaisingSource(rest_failure)
+            else:
+                rapid_client = BinanceHttpClient(
+                    transport=ProductionFakeTransport(event.symbol),
+                    governor=RequestWeightGovernor(
+                        limit=2400,
+                        headroom=Decimal("0.25"),
+                        monotonic=time.monotonic,
+                        epoch_seconds=time.time,
+                    ),
+                    max_retries=0,
+                    circuit=IpBanCircuit(),
+                    request_timeout_seconds=1,
+                )
+                rapid_source = ProductionRapidVerificationSource(rapid_client)
+            rapid_state = RapidStateStore()
+            rapid_queue = RapidPendingQueue()
+            rapid_queue.offer(event)
+            coordinator = RapidCoordinator(
+                enabled=True,
+                dry_run=False,
+                queue=rapid_queue,
+                verifier=RapidRestVerifier(
+                    source=rapid_source,
+                    universe=universe_provider(event.symbol),
+                    now_ms=lambda: NOW,
+                ),
+                sender=serialized,
+                state=rapid_state,
+                arbiter=arbiter,
+                rate_cap=RapidRateCap(),
+                now_ms=lambda: NOW,
+            )
+            periodic_outcome, rapid_reason = await asyncio.gather(
+                scheduler.run_once_next_window(), coordinator.process_one()
+            )
+
+            control_sender = RecordingSender()
+            control_state = ReportState()
+            control_arbiter = ResourceArbiter()
+            control_clock = AcceleratedClock(NOW)
+            control_pipeline, control_client, control_governor = production_periodic_pipeline(
+                control_clock, control_arbiter
+            )
+            control_scheduler = Scheduler(
+                orchestrator=BatchOrchestrator(
+                    pipeline=control_pipeline,
+                    delivery=SerializedSender(control_sender),
+                    state=control_state,
+                    display_timezone="UTC",
+                ),
+                grace_seconds=0,
+                batch_timeout_seconds=5,
+                now_ms=control_clock.current_ms,
+                sleep=control_clock.sleep,
+            )
+            control_outcome = await control_scheduler.run_once_next_window()
+
+            self.assertIs(periodic_outcome, control_outcome, name)
+            self.assertIs(rapid_reason, expected_reason, name)
+            self.assertEqual(pipeline.calls, control_pipeline.calls, name)
+            self.assertIn(control_sender.groups[0], sender.groups, name)
+            self.assertEqual(periodic_state.committed, control_state.committed, name)
+            joint_weight = await periodic_governor.snapshot()
+            control_weight = await control_governor.snapshot()
+            self.assertEqual(joint_weight, control_weight, name)
+            self.assertEqual(rapid_state.snapshot().version, 0, name)
+            self.assertEqual(coordinator.counters.sent, 0, name)
+            self.assertEqual(rapid_queue.depth, 0, name)
+
+            await scheduler.shutdown(timeout_seconds=1)
+            await control_scheduler.shutdown(timeout_seconds=1)
+            await coordinator.shutdown()
+            await periodic_client.aclose()
+            await control_client.aclose()
+            if rapid_client is not None:
+                await rapid_client.aclose()
+            leaked = {
+                task.get_name()
+                for task in asyncio.all_tasks()
+                if task is not asyncio.current_task() and not task.done()
+            }
+            self.assertFalse(
+                any(
+                    item == "rapid-market-snapshot" or item.startswith("rapid-worker-")
+                    for item in leaked
+                ),
+                name,
+            )
+
     async def test_r4_flt_invalid_frame_storm_drives_real_ws_reconnect_health(self) -> None:
         connection = StormConnection()
         connector = StormConnector(connection)
