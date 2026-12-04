@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
+
+import jsonschema
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "docs/evidence/trend-t5-evidence-template.json"
@@ -24,13 +28,13 @@ def test_t5_template_is_fail_closed_and_has_all_unique_gates() -> None:
 
 def test_t5_schema_statuses_do_not_treat_blocked_as_pass() -> None:
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
-    gate = schema["properties"]["gates"]["items"]["properties"]
+    gate = schema["$defs"]["gate"]["properties"]
     assert gate["status"]["enum"] == ["NOT_RUN", "RUNNING", "PASS", "FAIL", "BLOCKED"]
     assert schema["properties"]["production_decision"]["enum"] == ["NO_GO", "GO"]
     assert schema["properties"]["commit_sha"]["type"] == "string"
     assert schema["properties"]["config_fingerprint"]["type"] == "string"
     ordered = schema["properties"]["gates"]["prefixItems"]
-    assert [item["properties"]["id"]["const"] for item in ordered] == [
+    assert [item["allOf"][1]["properties"]["id"]["const"] for item in ordered] == [
         "G1_REPOSITORY",
         "G2_SHADOW_24H",
         "G3_LIVE_RECONCILIATION",
@@ -39,6 +43,28 @@ def test_t5_schema_statuses_do_not_treat_blocked_as_pass() -> None:
         "G6_PILOT_3_7D",
         "G7_OWNER_APPROVAL",
     ]
+
+
+def test_t5_template_validates_against_executable_json_schema() -> None:
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    payload = json.loads(TEMPLATE.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator.check_schema(schema)
+    jsonschema.validate(payload, schema)
+
+
+@pytest.mark.parametrize("mutation", ["missing_config", "wrong_order", "extra_gate_field"])
+def test_t5_schema_rejects_invalid_evidence(mutation: str) -> None:
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    payload = json.loads(TEMPLATE.read_text(encoding="utf-8"))
+    invalid = deepcopy(payload)
+    if mutation == "missing_config":
+        invalid.pop("config_fingerprint")
+    elif mutation == "wrong_order":
+        invalid["gates"][0], invalid["gates"][1] = invalid["gates"][1], invalid["gates"][0]
+    else:
+        invalid["gates"][0]["unexpected"] = True
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(invalid, schema)
 
 
 def test_t5_runbook_requires_real_time_and_keeps_features_disabled() -> None:

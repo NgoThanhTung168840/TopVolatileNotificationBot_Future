@@ -198,7 +198,7 @@ def summarize_shadow(rows: Iterable[Mapping[str, object]]) -> dict[str, object]:
         "ended_at_utc": max(item.ended_at_utc for item in parsed).isoformat(),
         "duration_hours": max(item.ended_at_utc for item in parsed).timestamp() / 3600
         - min(item.started_at_utc for item in parsed).timestamp() / 3600,
-        "symbol_count": max(item.symbol_count for item in parsed),
+        "symbol_count": min(item.symbol_count for item in parsed),
         "candidates": sum(item.candidates for item in parsed),
         "confirmed": sum(item.confirmed for item in parsed),
         "vetoed": sum(item.vetoed for item in parsed),
@@ -235,6 +235,73 @@ def _dependencies_ready(
         and t4.get("websocket_composed") is True
         and t4.get("periodic_shared_arbiter") is True
     )
+
+
+def _rate(value: object, name: str) -> float:
+    result = _finite(value, name)
+    if result > 1:
+        raise ValueError(f"{name} must be between zero and one")
+    return result
+
+
+def _pilot_acceptance_ready(pilot: Mapping[str, object], *, duration_days: float) -> bool:
+    thresholds = pilot.get("approved_thresholds")
+    metrics = pilot.get("acceptance_metrics")
+    buckets = pilot.get("bucket_drift")
+    if not isinstance(thresholds, Mapping) or not isinstance(metrics, Mapping):
+        return False
+    if not isinstance(buckets, list) or not buckets:
+        return False
+    if thresholds.get("approved") is not True:
+        return False
+    digest = thresholds.get("artifact_sha256")
+    if not isinstance(digest, str) or _SHA64.fullmatch(digest) is None:
+        return False
+    precision_min = _rate(thresholds.get("precision_min"), "precision_min")
+    false_positive_max = _rate(thresholds.get("false_positive_rate_max"), "false_positive_rate_max")
+    missed_max = _rate(thresholds.get("missed_trend_rate_max"), "missed_trend_rate_max")
+    drift_max = _rate(thresholds.get("bucket_drift_rate_max"), "bucket_drift_rate_max")
+    alerts_per_day_max = _finite(thresholds.get("alerts_per_day_max"), "alerts_per_day_max")
+    true_positive = _strict_int(metrics.get("true_positive"), "true_positive")
+    false_positive = _strict_int(metrics.get("false_positive"), "false_positive")
+    missed = _strict_int(metrics.get("missed_trends"), "missed_trends")
+    reviewed = _strict_int(metrics.get("reviewed_alerts"), "reviewed_alerts")
+    opportunities = _strict_int(
+        metrics.get("reviewed_trend_opportunities"), "reviewed_trend_opportunities"
+    )
+    alert_count = _strict_int(metrics.get("alert_count"), "alert_count")
+    if reviewed < 30 or opportunities < 30 or true_positive + false_positive != reviewed:
+        return False
+    precision = true_positive / reviewed
+    false_positive_rate = false_positive / reviewed
+    detected_or_missed = true_positive + missed
+    if detected_or_missed == 0:
+        return False
+    missed_rate = missed / detected_or_missed
+    if (
+        precision < precision_min
+        or false_positive_rate > false_positive_max
+        or missed_rate > missed_max
+        or alert_count / duration_days > alerts_per_day_max
+    ):
+        return False
+    seen: set[tuple[str, str]] = set()
+    for row in buckets:
+        if not isinstance(row, Mapping):
+            return False
+        liquidity = row.get("liquidity_bucket")
+        volatility = row.get("volatility_bucket")
+        if not isinstance(liquidity, str) or not isinstance(volatility, str):
+            return False
+        identity = (liquidity, volatility)
+        if identity in seen:
+            return False
+        seen.add(identity)
+        if _strict_int(row.get("sample_count"), "bucket sample_count") < 10:
+            return False
+        if _rate(row.get("drift_rate"), "bucket drift_rate") > drift_max:
+            return False
+    return True
 
 
 def evaluate_gates(
@@ -439,6 +506,7 @@ def evaluate_gates(
             and _strict_int(pilot.get("resource_isolation_failures"), "resource_isolation_failures")
             == 0
             and _finite(pilot.get("threshold_drift_percent"), "threshold_drift_percent") == 0
+            and _pilot_acceptance_ready(pilot, duration_days=days)
         )
         add(
             GATE_IDS[5],

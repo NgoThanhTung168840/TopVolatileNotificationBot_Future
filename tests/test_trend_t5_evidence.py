@@ -121,6 +121,37 @@ def passing_inputs() -> dict[str, Any]:
             slo_breaches=0,
             resource_isolation_failures=0,
             threshold_drift_percent=0,
+            approved_thresholds={
+                "approved": True,
+                "artifact_sha256": SHA64,
+                "precision_min": 0.70,
+                "false_positive_rate_max": 0.30,
+                "missed_trend_rate_max": 0.25,
+                "bucket_drift_rate_max": 0.10,
+                "alerts_per_day_max": 20,
+            },
+            acceptance_metrics={
+                "true_positive": 24,
+                "false_positive": 6,
+                "missed_trends": 4,
+                "reviewed_alerts": 30,
+                "reviewed_trend_opportunities": 30,
+                "alert_count": 30,
+            },
+            bucket_drift=[
+                {
+                    "liquidity_bucket": "LIQUID",
+                    "volatility_bucket": "HIGH",
+                    "sample_count": 10,
+                    "drift_rate": 0.05,
+                },
+                {
+                    "liquidity_bucket": "THIN",
+                    "volatility_bucket": "NORMAL",
+                    "sample_count": 10,
+                    "drift_rate": 0.08,
+                },
+            ],
         ),
         "owner": observation(written_approval=True),
     }
@@ -201,6 +232,18 @@ def test_shadow_accepts_exact_continuous_24h_boundary() -> None:
     assert evaluate_gates(**inputs)["gates"][1]["status"] == "PASS"
 
 
+def test_shadow_symbol_coverage_uses_minimum_across_every_segment() -> None:
+    inputs = passing_inputs()
+    low = segment("b", "2026-12-01T12:00:00Z", "2026-12-02T00:00:00Z")
+    low["symbol_count"] = 19
+    inputs["shadow"]["segments"] = [
+        segment("a", "2026-12-01T00:00:00Z", "2026-12-01T12:00:00Z"),
+        low,
+    ]
+    result = evaluate_gates(**inputs)
+    assert result["gates"][1]["status"] == "FAIL"
+
+
 @pytest.mark.parametrize(
     ("section", "field", "value", "gate"),
     [
@@ -222,6 +265,36 @@ def test_typed_canary_fault_and_pilot_fail_closed(
     result = evaluate_gates(**inputs)
     assert result["production_decision"] == "NO_GO"
     assert result["gates"][gate]["status"] != "PASS"
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("approved_thresholds", "approved", False),
+        ("approved_thresholds", "precision_min", 0.90),
+        ("approved_thresholds", "false_positive_rate_max", 0.10),
+        ("approved_thresholds", "missed_trend_rate_max", 0.10),
+        ("approved_thresholds", "alerts_per_day_max", 9),
+        ("acceptance_metrics", "reviewed_alerts", 29),
+        ("acceptance_metrics", "missed_trends", 20),
+    ],
+)
+def test_pilot_acceptance_targets_are_fail_closed(section: str, field: str, value: object) -> None:
+    inputs = passing_inputs()
+    inputs["pilot"][section][field] = value
+    result = evaluate_gates(**inputs)
+    assert result["production_decision"] == "NO_GO"
+    assert result["gates"][5]["status"] == "BLOCKED"
+
+
+def test_pilot_bucket_sample_and_drift_boundaries() -> None:
+    inputs = passing_inputs()
+    first = inputs["pilot"]["bucket_drift"][0]
+    first["sample_count"] = 9
+    assert evaluate_gates(**inputs)["gates"][5]["status"] == "BLOCKED"
+    inputs = passing_inputs()
+    inputs["pilot"]["bucket_drift"][0]["drift_rate"] = 0.100001
+    assert evaluate_gates(**inputs)["gates"][5]["status"] == "BLOCKED"
 
 
 def test_missing_live_evidence_remains_not_run_or_blocked() -> None:

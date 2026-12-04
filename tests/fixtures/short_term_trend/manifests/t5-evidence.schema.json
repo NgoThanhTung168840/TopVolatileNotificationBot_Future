@@ -4,7 +4,20 @@
   "title": "Short-Term Trend T5 evidence",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "commit_sha", "production_decision", "gates"],
+  "required": ["schema_version", "commit_sha", "config_fingerprint", "production_decision", "gates"],
+  "$defs": {
+    "gate": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "status", "artifact_sha256", "reviewer", "notes"],
+      "properties": {
+        "id": {"enum": ["G1_REPOSITORY", "G2_SHADOW_24H", "G3_LIVE_RECONCILIATION", "G4_TELEGRAM_CANARY", "G5_FAULT_ROLLBACK", "G6_PILOT_3_7D", "G7_OWNER_APPROVAL"]},
+        "status": {"enum": ["NOT_RUN", "RUNNING", "PASS", "FAIL", "BLOCKED"]},
+        "artifact_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+        "reviewer": {"type": ["string", "null"]},
+        "notes": {"type": "string"}
+      }
+    }
+  },
   "properties": {
     "schema_version": {"const": "trend-t5-evidence-v1"},
     "commit_sha": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
@@ -13,25 +26,15 @@
     "gates": {
       "type": "array", "minItems": 7, "maxItems": 7, "uniqueItems": true,
       "prefixItems": [
-        {"properties": {"id": {"const": "G1_REPOSITORY"}}},
-        {"properties": {"id": {"const": "G2_SHADOW_24H"}}},
-        {"properties": {"id": {"const": "G3_LIVE_RECONCILIATION"}}},
-        {"properties": {"id": {"const": "G4_TELEGRAM_CANARY"}}},
-        {"properties": {"id": {"const": "G5_FAULT_ROLLBACK"}}},
-        {"properties": {"id": {"const": "G6_PILOT_3_7D"}}},
-        {"properties": {"id": {"const": "G7_OWNER_APPROVAL"}}}
+        {"allOf": [{"$ref": "#/$defs/gate"}, {"properties": {"id": {"const": "G1_REPOSITORY"}}}]},
+        {"allOf": [{"$ref": "#/$defs/gate"}, {"properties": {"id": {"const": "G2_SHADOW_24H"}}}]},
+        {"allOf": [{"$ref": "#/$defs/gate"}, {"properties": {"id": {"const": "G3_LIVE_RECONCILIATION"}}}]},
+        {"allOf": [{"$ref": "#/$defs/gate"}, {"properties": {"id": {"const": "G4_TELEGRAM_CANARY"}}}]},
+        {"allOf": [{"$ref": "#/$defs/gate"}, {"properties": {"id": {"const": "G5_FAULT_ROLLBACK"}}}]},
+        {"allOf": [{"$ref": "#/$defs/gate"}, {"properties": {"id": {"const": "G6_PILOT_3_7D"}}}]},
+        {"allOf": [{"$ref": "#/$defs/gate"}, {"properties": {"id": {"const": "G7_OWNER_APPROVAL"}}}]}
       ],
-      "items": {
-        "type": "object", "additionalProperties": false,
-        "required": ["id", "status", "artifact_sha256", "reviewer", "notes"],
-        "properties": {
-          "id": {"enum": ["G1_REPOSITORY", "G2_SHADOW_24H", "G3_LIVE_RECONCILIATION", "G4_TELEGRAM_CANARY", "G5_FAULT_ROLLBACK", "G6_PILOT_3_7D", "G7_OWNER_APPROVAL"]},
-          "status": {"enum": ["NOT_RUN", "RUNNING", "PASS", "FAIL", "BLOCKED"]},
-          "artifact_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
-          "reviewer": {"type": ["string", "null"]},
-          "notes": {"type": "string"}
-        }
-      }
+      "items": false
     }
   }
 }

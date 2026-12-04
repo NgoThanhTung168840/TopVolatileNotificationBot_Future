@@ -122,6 +122,15 @@ Telegram, restart, token rotation và emergency disable. Pilot còn yêu cầu k
 delivery failure, SLO breach, resource-isolation failure, periodic difference hoặc threshold
 drift và tối thiểu 30 alert được review.
 
+Pilot phải tham chiếu một artifact threshold đã duyệt, gồm precision tối thiểu, false-positive
+rate tối đa, missed-trend rate tối đa, alert/ngày tối đa và drift tối đa cho từng tổ hợp
+liquidity/volatility bucket. Evidence phải chứa confusion counts có thể tính lại, số opportunity
+được review và tối thiểu 10 mẫu cho mỗi bucket được khai báo. Thiếu bucket sample, threshold
+approval/hash, hoặc metric vượt biên đều trả `BLOCKED`; không lấy metric holdout thay live.
+
+Coverage symbol của shadow là số nhỏ nhất trong mọi segment, không phải số lớn nhất. Do đó một
+segment tụt dưới 20 symbol không thể được che bởi segment khác có universe lớn hơn.
+
 G1 chỉ có thể PASS khi dependency evidence xác nhận T2 có serialized frozen scorer đầy đủ
 (CDF, bucket, veto/execution policy) và T4 production readiness cùng commit, config fingerprint
 và scorer hash. Một lifecycle-only artifact hoặc map do operator tự khai không đủ điều kiện.
