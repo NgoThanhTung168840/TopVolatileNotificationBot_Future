@@ -152,9 +152,7 @@ class SerializedSender:
         self._sender = sender
         self._lock = asyncio.Lock()
 
-    async def send(
-        self, parts: tuple[str, ...], *, deadline: BatchDeadline
-    ) -> DeliveryResult:
+    async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
         async with self._lock:
             deadline.remaining()
             return await self._sender.send(parts, deadline=deadline)
@@ -162,6 +160,8 @@ class SerializedSender:
 
 class RapidAdminPort(Protocol):
     async def notify(self, code: ReasonCode, detail: str) -> None: ...
+
+    async def recovered(self, previous: ReasonCode) -> None: ...
 
 
 @dataclass(slots=True)
@@ -275,6 +275,7 @@ class RapidCoordinator:
             delivery = await self.sender.send(parts, deadline=deadline)
             if not delivery.success:
                 self.counters.failed += 1
+                self._last_reason = ReasonCode.RAPID_TELEGRAM_FAILED
                 await self._notify(ReasonCode.RAPID_TELEGRAM_FAILED)
                 return ReasonCode.RAPID_TELEGRAM_FAILED
             if not self.state.commit(projection) and not self._reconcile_sent(
@@ -283,10 +284,14 @@ class RapidCoordinator:
                 self.counters.stale_projection += 1
                 return ReasonCode.RAPID_STALE_PROJECTION
             self.counters.sent += 1
+            if self._last_reason is not None and self.admin is not None:
+                with contextlib.suppress(Exception):
+                    await self.admin.recovered(self._last_reason)
             self._last_reason = None
             return None
         except Exception:
             self.counters.failed += 1
+            self._last_reason = ReasonCode.RAPID_SCHEMA_MISMATCH
             await self._notify(ReasonCode.RAPID_SCHEMA_MISMATCH)
             return ReasonCode.RAPID_SCHEMA_MISMATCH
         finally:

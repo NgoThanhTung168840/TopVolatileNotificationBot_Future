@@ -121,6 +121,7 @@ def compose_service(
     )
     telegram_senders: list[TelegramSender] = []
     shared_delivery: DeliveryPort | None = None
+    rapid_admin = None
     if settings.telegram_enabled and delivery is None:
         assert settings.telegram_bot_token is not None
         assert settings.telegram_chat_id is not None
@@ -154,7 +155,10 @@ def compose_service(
                     settings.telegram_admin_chat_id,
                 ),
             )
+            rapid_admin = _RapidAdminAdapter(admin)
             telegram_senders.append(admin_sender)
+    if admin is not None and rapid_admin is None:
+        rapid_admin = _RapidAdminAdapter(admin)
     if delivery is not None:
         shared_delivery = SerializedSender(delivery)
         delivery = shared_delivery
@@ -222,9 +226,7 @@ def compose_service(
                 now_ms=now_ms,
                 future_tolerance_ms=settings.rapid_ws_future_tolerance_seconds * 1000,
             ),
-            RapidConfirmationTracker(
-                timeout_ms=settings.rapid_confirmation_timeout_seconds * 1000
-            ),
+            RapidConfirmationTracker(timeout_ms=settings.rapid_confirmation_timeout_seconds * 1000),
         )
         generation = [0]
 
@@ -237,6 +239,7 @@ def compose_service(
         def reset_generation(value: int) -> None:
             generation[0] = value
             engine.reset_generation()
+            queue.invalidate_all()
 
         ws_client = RapidWsClient(
             connector=WebsocketsConnector(),
@@ -268,9 +271,7 @@ def compose_service(
             now_ms=now_ms,
             deadline_seconds=settings.rapid_verification_deadline_seconds,
             minimum_top_book_notional=settings.rapid_min_top_book_notional,
-            maximum_last_mark_deviation_percent=(
-                settings.rapid_max_last_mark_deviation_percent
-            ),
+            maximum_last_mark_deviation_percent=(settings.rapid_max_last_mark_deviation_percent),
             current_generation=lambda: generation[0],
         )
         rapid_coordinator = RapidCoordinator(
@@ -281,11 +282,10 @@ def compose_service(
             sender=shared_delivery,
             state=RapidStateStore(),
             arbiter=resource_arbiter,
-            rate_cap=RapidRateCap(
-                limit=settings.rapid_telegram_max_alerts_per_minute
-            ),
+            rate_cap=RapidRateCap(limit=settings.rapid_telegram_max_alerts_per_minute),
             now_ms=now_ms,
             generation=lambda: generation[0],
+            admin=rapid_admin,
             worker_count=settings.rapid_verification_concurrency,
             event_deadline_seconds=settings.rapid_verification_deadline_seconds,
         )
@@ -301,6 +301,20 @@ def compose_service(
 class _DryRunDelivery:
     async def send(self, parts: tuple[str, ...], *, deadline: Any) -> Any:
         raise RuntimeError("dry-run delivery must never be called")
+
+
+class _RapidAdminAdapter:
+    def __init__(self, admin: AdminPort) -> None:
+        self._admin = admin
+
+    async def notify(self, code: Any, detail: str) -> None:
+        await self._admin.alert(code=str(code), detail=detail)
+
+    async def recovered(self, previous: Any) -> None:
+        await self._admin.alert(
+            code="RAPID_RECOVERED",
+            detail=f"rapid pipeline recovered after {previous}",
+        )
 
 
 class _ArbitratedPipeline:

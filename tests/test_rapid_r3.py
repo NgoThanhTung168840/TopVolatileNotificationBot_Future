@@ -99,7 +99,42 @@ class FakeSender:
         return DeliveryResult(self.success, int(self.success), len(parts))
 
 
+class FakeAdmin:
+    def __init__(self) -> None:
+        self.failures: list[ReasonCode] = []
+        self.recoveries: list[ReasonCode] = []
+
+    async def notify(self, code, detail):
+        self.failures.append(code)
+
+    async def recovered(self, previous):
+        self.recoveries.append(previous)
+
+
 class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
+    async def test_r3_ver_cache_shutdown_cancels_owned_singleflight_task(self) -> None:
+        started = asyncio.Event()
+
+        class BlockingSource:
+            async def books(self, *, deadline):
+                started.set()
+                await asyncio.Event().wait()
+
+            async def premiums(self, *, deadline):
+                raise AssertionError("premium must not start")
+
+        verifier = RapidRestVerifier(
+            source=BlockingSource(),
+            universe=lambda: frozenset({"BTCUSDT"}),
+            now_ms=lambda: NOW,
+        )
+        verification = asyncio.create_task(verifier.verify(pending()))
+        await started.wait()
+        await verifier.shutdown(1)
+        await asyncio.gather(verification, return_exceptions=True)
+        names = {task.get_name() for task in asyncio.all_tasks() if not task.done()}
+        self.assertNotIn("rapid-market-snapshot", names)
+
     async def test_r3_ver_freshness_uses_evaluation_time_exact_boundary(self) -> None:
         clock = [NOW + 15_000]
         source = FakeSource()
@@ -117,9 +152,7 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
             now_ms=lambda: clock[0],
             maximum_event_age_ms=30_000,
         )
-        self.assertEqual(
-            (await verifier.verify(pending())).reason, ReasonCode.RAPID_STALE_BOOK
-        )
+        self.assertEqual((await verifier.verify(pending())).reason, ReasonCode.RAPID_STALE_BOOK)
         clock[0] = NOW - 1
         verifier = RapidRestVerifier(
             source=FakeSource(),
@@ -164,6 +197,48 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
             (await verifier.verify(pending())).reason,
             ReasonCode.RAPID_LAST_MARK_DIVERGENCE,
         )
+
+    async def test_r3_ver_exact_decimal_gate_boundaries(self) -> None:
+        for bps, accepted in (("4.99", True), ("5", True), ("5.01", False)):
+            bid = Decimal("120")
+            ask = bid * (Decimal("20000") + Decimal(bps)) / (Decimal("20000") - Decimal(bps))
+            source = FakeSource()
+            source.books = lambda *, deadline, ask=ask, bid=bid: _value(
+                [book(bid=str(bid), ask=str(ask))]
+            )
+            result = await RapidRestVerifier(
+                source=source,
+                universe=lambda: frozenset({"BTCUSDT"}),
+                now_ms=lambda: NOW,
+            ).verify(pending())
+            self.assertEqual(result.value is not None, accepted)
+        for notional, accepted in (
+            ("9999.99", False),
+            ("10000", True),
+            ("10000.01", True),
+        ):
+            source = FakeSource()
+            quantity = Decimal(notional) / Decimal("119.98")
+            raw = book()
+            raw["bidQty"] = str(quantity)
+            raw["askQty"] = str(quantity)
+            source.books = lambda *, deadline, raw=raw: _value([raw])
+            result = await RapidRestVerifier(
+                source=source,
+                universe=lambda: frozenset({"BTCUSDT"}),
+                now_ms=lambda: NOW,
+            ).verify(pending())
+            self.assertEqual(result.value is not None, accepted)
+        for deviation, accepted in (("1.999", True), ("2", True), ("2.001", False)):
+            mark = Decimal("120") / (Decimal("1") + Decimal(deviation) / Decimal("100"))
+            source = FakeSource()
+            source.premiums = lambda *, deadline, mark=mark: _value([premium(mark=str(mark))])
+            result = await RapidRestVerifier(
+                source=source,
+                universe=lambda: frozenset({"BTCUSDT"}),
+                now_ms=lambda: NOW,
+            ).verify(pending())
+            self.assertEqual(result.value is not None, accepted)
 
     async def test_r3_arb_periodic_has_priority_and_cancellation_releases(self) -> None:
         arbiter = ResourceArbiter(rapid_concurrency=1)
@@ -213,14 +288,57 @@ class RapidR3CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         )
         return coordinator, state, sender
 
+    async def test_r3_admin_failure_then_single_recovery(self) -> None:
+        admin = FakeAdmin()
+        coordinator, _, _ = await self.make_coordinator(sender=FakeSender(False))
+        coordinator.admin = admin
+        self.assertEqual(await coordinator.process_one(), ReasonCode.RAPID_TELEGRAM_FAILED)
+        self.assertEqual(admin.failures, [ReasonCode.RAPID_TELEGRAM_FAILED])
+        coordinator.sender = FakeSender(True)
+        coordinator.queue.offer(pending())
+        self.assertIsNone(await coordinator.process_one())
+        self.assertEqual(admin.recoveries, [ReasonCode.RAPID_TELEGRAM_FAILED])
+
+    async def test_r3_arb_hung_telegram_does_not_hold_periodic_slot(self) -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class BlockingSender:
+            async def send(self, parts, *, deadline):
+                started.set()
+                await release.wait()
+                return DeliveryResult(True, len(parts), len(parts))
+
+        coordinator, _, _ = await self.make_coordinator(sender=BlockingSender())
+        processing = asyncio.create_task(coordinator.process_one())
+        await started.wait()
+        acquired = False
+        async with coordinator.arbiter.periodic_slot():
+            acquired = True
+        self.assertTrue(acquired)
+        release.set()
+        self.assertIsNone(await processing)
+
+    async def test_r3_arb_budget_pause_releases_stale_lease_without_poison(self) -> None:
+        coordinator, _, _ = await self.make_coordinator()
+
+        async def lose_budget() -> bool:
+            coordinator.queue.offer(pending(event_time_ms=NOW + 1))
+            return False
+
+        coordinator.arbiter = ResourceArbiter(rapid_budget_allowed=lose_budget)
+        self.assertEqual(await coordinator.process_one(), ReasonCode.RAPID_RATE_LIMITED)
+        current = coordinator.queue.lease()
+        assert current is not None
+        self.assertGreater(current.version, 1)
+        self.assertTrue(coordinator.queue.complete(current))
+        self.assertEqual(coordinator.queue.depth, 0)
+
     async def test_rm_g05_success_commits_and_failure_does_not(self) -> None:
         coordinator, state, _ = await self.make_coordinator()
         self.assertIsNone(await coordinator.process_one())
         self.assertEqual(state.snapshot().version, 1)
         coordinator, state, _ = await self.make_coordinator(sender=FakeSender(False))
-        self.assertEqual(
-            await coordinator.process_one(), ReasonCode.RAPID_TELEGRAM_FAILED
-        )
+        self.assertEqual(await coordinator.process_one(), ReasonCode.RAPID_TELEGRAM_FAILED)
         self.assertEqual(state.snapshot().version, 0)
 
     async def test_rm_g08_dry_run_has_no_send_or_committed_state(self) -> None:
@@ -268,6 +386,28 @@ class RapidR3RendererTests(unittest.TestCase):
         again = queue.lease()
         assert again is not None
         self.assertEqual((again.key, again.version), (lease.key, lease.version))
+
+    def test_r3_queue_stale_release_retires_v1_and_preserves_v2(self) -> None:
+        queue = RapidPendingQueue()
+        queue.offer(pending())
+        old = queue.lease()
+        assert old is not None
+        queue.offer(pending(event_time_ms=NOW + 1))
+        self.assertTrue(queue.release(old))
+        current = queue.lease()
+        assert current is not None
+        self.assertGreater(current.version, old.version)
+        self.assertTrue(queue.complete(current))
+        self.assertEqual(queue.depth, 0)
+
+    def test_r3_generation_reset_invalidates_pending_and_leased(self) -> None:
+        queue = RapidPendingQueue()
+        queue.offer(pending("BTCUSDT"))
+        queue.offer(pending("ETHUSDT"))
+        self.assertIsNotNone(queue.lease())
+        queue.invalidate_all()
+        self.assertEqual(queue.depth, 0)
+        self.assertIsNone(queue.lease())
 
     def test_r3_cfg_defaults_and_invalid_limits_fail_closed(self) -> None:
         settings = Settings.from_env({})

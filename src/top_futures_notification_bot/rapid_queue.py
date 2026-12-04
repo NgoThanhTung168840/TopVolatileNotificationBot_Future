@@ -111,11 +111,20 @@ class RapidPendingQueue:
     def release(self, lease: RapidLease) -> bool:
         """Return an unchanged lease to pending without changing its version or depth."""
         leased = self._leased.get(lease.key)
-        if leased is None or leased[0] != lease.version or lease.key in self._pending:
+        if leased is None or leased[0] != lease.version:
             return False
         del self._leased[lease.key]
+        if lease.key in self._pending:
+            # A newer coalesced version already owns the key; retire only the stale lease.
+            return True
         self._pending[lease.key] = leased
         return True
+
+    def invalidate_all(self) -> None:
+        """Reconnect boundary: no observation from the prior generation may survive."""
+        self._pending.clear()
+        self._leased.clear()
+        self._versions.clear()
 
     def peak_magnitude(self, key: RapidQueueKey) -> Decimal | None:
         entry = self._pending.get(key) or self._leased.get(key)

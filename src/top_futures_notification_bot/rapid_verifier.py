@@ -99,9 +99,7 @@ class RapidSnapshotCache:
                 )
             task = self._task
         try:
-            snapshot = await asyncio.wait_for(
-                asyncio.shield(task), timeout=deadline.remaining()
-            )
+            snapshot = await asyncio.wait_for(asyncio.shield(task), timeout=deadline.remaining())
             self._cached = snapshot
             return snapshot
         finally:
@@ -208,9 +206,7 @@ class RapidRestVerifier:
                     minimum_top_book_notional=self._minimum_top_book_notional,
                 )
                 if event.symbol not in books.eligible:
-                    return RapidVerificationResult(
-                        None, _book_reason(books.rejected[event.symbol])
-                    )
+                    return RapidVerificationResult(None, _book_reason(books.rejected[event.symbol]))
                 premiums = parse_and_gate_premiums(
                     snapshot.premiums_payload,
                     symbols=(event.symbol,),
@@ -230,9 +226,7 @@ class RapidRestVerifier:
                     * Decimal("100")
                 )
                 if deviation > self._maximum_last_mark_deviation_percent:
-                    return RapidVerificationResult(
-                        None, ReasonCode.RAPID_LAST_MARK_DIVERGENCE
-                    )
+                    return RapidVerificationResult(None, ReasonCode.RAPID_LAST_MARK_DIVERGENCE)
                 return RapidVerificationResult(
                     RapidVerification(event, book, premium, deviation, evaluation_now_ms), None
                 )
