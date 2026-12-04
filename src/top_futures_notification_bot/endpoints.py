@@ -6,6 +6,8 @@ import re
 from urllib.parse import urlparse
 
 BINANCE_HOST = "fapi.binance.com"
+BINANCE_WS_HOST = "fstream.binance.com"
+BINANCE_RAPID_WS_URL = "wss://fstream.binance.com/market/ws/!miniTicker@arr"
 TELEGRAM_HOST = "api.telegram.org"
 _TELEGRAM_SEND_PATH = re.compile(r"^/bot[0-9]{6,12}:[A-Za-z0-9_-]{20,}/sendMessage$")
 
@@ -56,6 +58,27 @@ def is_allowed_telegram_url(url: str) -> bool:
         and parsed.hostname == TELEGRAM_HOST
         and port in {None, 443}
         and _TELEGRAM_SEND_PATH.fullmatch(parsed.path) is not None
+        and not parsed.params
+        and not parsed.query
+        and not parsed.fragment
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def is_allowed_rapid_ws_url(url: str) -> bool:
+    """Allow only the routed USD-M all-market mini-ticker production stream."""
+
+    parsed = urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "wss"
+        and parsed.hostname == BINANCE_WS_HOST
+        and port in {None, 443}
+        and parsed.path == "/market/ws/!miniTicker@arr"
         and not parsed.params
         and not parsed.query
         and not parsed.fragment

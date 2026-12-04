@@ -1,0 +1,286 @@
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import unittest
+from collections.abc import Awaitable
+from decimal import Decimal
+from pathlib import Path
+
+from top_futures_notification_bot.config import ConfigurationError, Settings
+from top_futures_notification_bot.domain import ReasonCode
+from top_futures_notification_bot.endpoints import (
+    BINANCE_RAPID_WS_URL,
+    is_allowed_rapid_ws_url,
+)
+from top_futures_notification_bot.rapid_event_parser import (
+    MAX_FRAME_BYTES,
+    RapidFrameError,
+    RapidFrameResult,
+    parse_rapid_frame,
+)
+from top_futures_notification_bot.rapid_ws_client import (
+    RapidConnection,
+    RapidWsClient,
+    RapidWsSubsystem,
+)
+
+NOW = 1_796_342_400_000
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class RapidR1ConfigSecurityTests(unittest.TestCase):
+    def test_r1_cfg_01_defaults_boundaries_and_invalid_values(self) -> None:
+        defaults = Settings.from_env({})
+        self.assertFalse(defaults.rapid_move_enabled)
+        self.assertEqual(defaults.rapid_move_ws_url, BINANCE_RAPID_WS_URL)
+        enabled = Settings.from_env({"RAPID_MOVE_ENABLED": "true"})
+        self.assertTrue(enabled.rapid_move_enabled)
+        invalid = (
+            {"RAPID_MOVE_WS_URL": "wss://fstream.binance.com/ws/!miniTicker@arr"},
+            {"RAPID_WS_RECONNECT_MIN_SECONDS": "0"},
+            {"RAPID_WS_RECONNECT_MIN_SECONDS": "2", "RAPID_WS_RECONNECT_MAX_SECONDS": "1"},
+            {"RAPID_WS_RECONNECT_JITTER": "1.01"},
+            {"RAPID_WS_ROTATION_SECONDS": "86400"},
+        )
+        for env in invalid:
+            with self.subTest(env=env), self.assertRaises(ConfigurationError):
+                Settings.from_env(env)
+
+    def test_r1_ws_05_exact_url_matrix(self) -> None:
+        self.assertTrue(is_allowed_rapid_ws_url(BINANCE_RAPID_WS_URL))
+        rejected = (
+            "ws://fstream.binance.com/market/ws/!miniTicker@arr",
+            "wss://fstream.binance.com/ws/!miniTicker@arr",
+            "wss://stream.binance.com/market/ws/!miniTicker@arr",
+            "wss://fstream.binance.com:444/market/ws/!miniTicker@arr",
+            "wss://user@fstream.binance.com/market/ws/!miniTicker@arr",
+            "wss://fstream.binance.com/market/ws/!miniTicker@arr?x=1",
+            "wss://fstream.binance.com/market/ws/btcusdt@miniTicker",
+        )
+        for url in rejected:
+            with self.subTest(url=url):
+                self.assertFalse(is_allowed_rapid_ws_url(url))
+
+    def test_r1_dep_01_websocket_transport_has_hardened_arguments(self) -> None:
+        source = inspect.getsource(
+            __import__("top_futures_notification_bot.rapid_ws_client", fromlist=["x"])
+        )
+        for contract in (
+            "proxy=None",
+            "max_size=",
+            "max_queue=",
+            "open_timeout=",
+            "close_timeout=",
+            "compression=None",
+        ):
+            self.assertIn(contract, source)
+        runtime_lock = (ROOT / "requirements-runtime.lock").read_text(encoding="utf-8")
+        self.assertIn("websockets==15.0.1", runtime_lock)
+        self.assertIn("--hash=sha256:", runtime_lock)
+
+
+class RapidR1ParserTests(unittest.TestCase):
+    def parse(self, payload: object) -> RapidFrameResult:
+        return parse_rapid_frame(
+            json.dumps(payload),
+            universe=frozenset({"BTCUSDT"}),
+            received_monotonic=1,
+            now_ms=NOW,
+            future_tolerance_ms=5_000,
+        )
+
+    def test_r1_ws_01_valid_malformed_extra_and_fixture_metadata(self) -> None:
+        frame = (ROOT / "tests/fixtures/rapid_move/websocket/frames/valid.json").read_text()
+        result = parse_rapid_frame(
+            frame,
+            universe=frozenset({"BTCUSDT"}),
+            received_monotonic=1,
+            now_ms=NOW,
+            future_tolerance_ms=5_000,
+        )
+        self.assertEqual(result.accepted[0].price, Decimal("90000.50"))
+        mixed = self.parse([{"e": "24hrMiniTicker", "E": NOW, "s": "BTCUSDT", "c": "1"}, 1])
+        self.assertEqual(len(mixed.accepted), 1)
+        self.assertEqual(mixed.rejected["record:1"], ReasonCode.RAPID_INVALID_RECORD)
+        manifest = json.loads((ROOT / "tests/fixtures/rapid_move/manifests/r1.json").read_text())
+        self.assertTrue(manifest["synthetic"])
+        self.assertIn("verified_utc", manifest)
+
+    def test_r1_ws_02_required_fields_types_price_and_future(self) -> None:
+        variants = (
+            (
+                {"e": "24hrMiniTicker", "E": True, "s": "BTCUSDT", "c": "1"},
+                ReasonCode.RAPID_INVALID_EVENT_TIME,
+            ),
+            ({"e": "bad", "E": NOW, "s": "BTCUSDT", "c": "1"}, ReasonCode.RAPID_INVALID_RECORD),
+            (
+                {"e": "24hrMiniTicker", "E": NOW, "s": "BTCUSDT", "c": "NaN"},
+                ReasonCode.RAPID_INVALID_PRICE,
+            ),
+            (
+                {"e": "24hrMiniTicker", "E": NOW, "s": "BTCUSDT", "c": "1e2"},
+                ReasonCode.RAPID_INVALID_PRICE,
+            ),
+            (
+                {"e": "24hrMiniTicker", "E": NOW, "s": "BTCUSDT", "c": 1},
+                ReasonCode.RAPID_INVALID_PRICE,
+            ),
+            (
+                {"e": "24hrMiniTicker", "E": NOW, "s": "BTCUSDT", "c": "0"},
+                ReasonCode.RAPID_INVALID_PRICE,
+            ),
+            (
+                {"e": "24hrMiniTicker", "E": NOW + 5_001, "s": "BTCUSDT", "c": "1"},
+                ReasonCode.RAPID_FUTURE_EVENT,
+            ),
+        )
+        for record, reason in variants:
+            with self.subTest(record=record):
+                self.assertEqual(self.parse([record]).rejected["BTCUSDT"], reason)
+
+    def test_r1_ws_01_duplicate_relevant_symbol_rejects_both(self) -> None:
+        record = {"e": "24hrMiniTicker", "E": NOW, "s": "BTCUSDT", "c": "1"}
+        result = self.parse([record, {**record, "c": "2"}])
+        self.assertFalse(result.accepted)
+        self.assertEqual(result.rejected["BTCUSDT"], ReasonCode.RAPID_INVALID_RECORD)
+
+    def test_r1_ws_01_invalid_root_utf8_and_oversized(self) -> None:
+        for frame in ("{}", "bad", b"\xff", b"[" + b" " * MAX_FRAME_BYTES):
+            with self.subTest(size=len(frame)), self.assertRaises(RapidFrameError):
+                parse_rapid_frame(
+                    frame,
+                    universe=frozenset(),
+                    received_monotonic=1,
+                    now_ms=NOW,
+                    future_tolerance_ms=0,
+                )
+
+
+class FakeConnection(RapidConnection):
+    def __init__(self) -> None:
+        self.frames: asyncio.Queue[str | bytes | BaseException] = asyncio.Queue()
+        self.close_calls = 0
+        self.ping_calls = 0
+
+    async def recv(self) -> str | bytes:
+        item = await self.frames.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    async def ping(self) -> Awaitable[float]:
+        self.ping_calls += 1
+        future: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+        future.set_result(0.001)
+        return future
+
+    async def close(self) -> None:
+        self.close_calls += 1
+
+
+class FakeConnector:
+    def __init__(self, connection: FakeConnection, *, fail: bool = False) -> None:
+        self.connection, self.fail = connection, fail
+        self.calls = 0
+
+    async def connect(self, _url: str) -> RapidConnection:
+        self.calls += 1
+        if self.fail:
+            raise OSError("dns/tls/proxy/redirect failure")
+        return self.connection
+
+
+class RapidR1LifecycleTests(unittest.TestCase):
+    def client(
+        self, connector: FakeConnector, *, stale: float = 0.01, rotation: float = 3600
+    ) -> RapidWsClient:
+        async def consume(_result: RapidFrameResult) -> None:
+            return None
+
+        return RapidWsClient(
+            connector=connector,
+            url=BINANCE_RAPID_WS_URL,
+            universe=lambda: frozenset({"BTCUSDT"}),
+            on_frame=consume,
+            on_generation_reset=lambda _generation: None,
+            stale_seconds=stale,
+            reconnect_min_seconds=0.01,
+            reconnect_max_seconds=0.02,
+            reconnect_jitter=0,
+            rotation_seconds=rotation,
+            rotation_jitter_seconds=0,
+            now_ms=lambda: NOW,
+        )
+
+    def test_r1_ws_03_pong_health_avoids_stale_reconnect(self) -> None:
+        asyncio.run(self._pong_health())
+
+    async def _pong_health(self) -> None:
+        connection = FakeConnection()
+        connector = FakeConnector(connection)
+        client = self.client(connector)
+        await client.start()
+        await asyncio.sleep(0.035)
+        self.assertGreaterEqual(client.counters.pongs, 2)
+        self.assertEqual(connector.calls, 1)
+        await client.shutdown()
+        self.assertEqual(connection.close_calls, 1)
+
+    def test_r1_ws_04_rotation_and_generation_reset_once(self) -> None:
+        asyncio.run(self._rotation())
+
+    async def _rotation(self) -> None:
+        connection = FakeConnection()
+        connector = FakeConnector(connection)
+        generations: list[int] = []
+        client = self.client(connector, stale=1, rotation=0.02)
+        client._on_generation_reset = generations.append
+        await client.start()
+        await asyncio.sleep(0.055)
+        await client.shutdown()
+        self.assertGreaterEqual(client.counters.rotations, 1)
+        self.assertEqual(generations, list(range(1, len(generations) + 1)))
+
+    def test_r1_life_01_shutdown_during_backoff_is_bounded(self) -> None:
+        asyncio.run(self._shutdown_backoff())
+
+    async def _shutdown_backoff(self) -> None:
+        connector = FakeConnector(FakeConnection(), fail=True)
+        client = self.client(connector)
+        await client.start()
+        await asyncio.sleep(0)
+        await asyncio.wait_for(client.shutdown(), timeout=0.1)
+        self.assertFalse(client.health_snapshot().running)
+
+    def test_r1_iso_01_disabled_has_zero_network_or_task(self) -> None:
+        asyncio.run(self._disabled())
+
+    async def _disabled(self) -> None:
+        connector = FakeConnector(FakeConnection())
+        client = self.client(connector)
+        subsystem = RapidWsSubsystem(False, client)
+        await subsystem.start()
+        self.assertEqual(connector.calls, 0)
+        self.assertIsNone(client._task)
+        await subsystem.shutdown()
+
+    def test_r1_iso_01_failure_does_not_affect_periodic_task(self) -> None:
+        asyncio.run(self._isolation())
+
+    async def _isolation(self) -> None:
+        connector = FakeConnector(FakeConnection(), fail=True)
+        client = self.client(connector)
+        periodic_runs = 0
+
+        async def periodic() -> None:
+            nonlocal periodic_runs
+            for _ in range(3):
+                periodic_runs += 1
+                await asyncio.sleep(0.005)
+
+        await client.start()
+        await periodic()
+        await client.shutdown()
+        self.assertEqual(periodic_runs, 3)
