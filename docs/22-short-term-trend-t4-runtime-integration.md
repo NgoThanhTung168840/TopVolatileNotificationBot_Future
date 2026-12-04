@@ -24,9 +24,10 @@ The present T2 artifact contract serializes lifecycle thresholds only; it does n
 serialize the frozen bucket boundaries, empirical CDFs, veto policy and execution
 policy required to reconstruct `score_trend`. Consequently an end-to-end production
 WebSocket subscription cannot be truthfully composed yet. Passing an arbitrary
-runtime is rejected unless its immutable mode, policy hash and shared periodic
-arbiter match the validated composition; under the current NO_GO state no injected
-runtime is accepted as a production substitute.
+runtime is rejected unless it is created by the composition factory with the actual
+shared periodic arbiter and its immutable mode and policy hash match validated
+settings. Production composition is explicitly unavailable until the scorer schema
+exists; a lifecycle-only `GO` file plus an arbitrary evaluator is never accepted.
 
 The runtime accepts a `TrendEvaluator` only through explicit composition. T5 may use
 this seam for shadow collection after a reviewed evaluator artifact exists.

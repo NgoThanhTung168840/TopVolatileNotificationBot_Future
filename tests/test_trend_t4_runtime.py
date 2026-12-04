@@ -116,7 +116,35 @@ def test_composition_fails_closed_without_frozen_t2_evaluator() -> None:
         compose_service(Settings(trend_shadow_enabled=True))
 
     with pytest.raises(ConfigurationError, match="requires an explicit trend mode"):
-        compose_service(Settings(), trend_runtime=object())
+        compose_service(Settings(), trend_runtime_factory=lambda _arbiter: object())
+
+
+def test_shadow_factory_receives_the_periodic_shared_arbiter() -> None:
+    captured: list[ResourceArbiter] = []
+
+    def factory(arbiter: ResourceArbiter) -> TrendRuntime:
+        captured.append(arbiter)
+        return TrendRuntime(
+            enabled=True,
+            shadow=True,
+            evaluator=evaluator,
+            policy=policy(),
+            verifier=NeverVerifier(),  # type: ignore[arg-type]
+            sender=NeverSender(),
+            arbiter=arbiter,
+            universe=lambda: frozenset({"ABCUSDT"}),
+        )
+
+    service = compose_service(Settings(trend_shadow_enabled=True), trend_runtime_factory=factory)
+    assert service.trend_runtime is not None and len(captured) == 1
+
+
+def test_production_composition_rejects_lifecycle_only_artifact_contract() -> None:
+    with pytest.raises(ConfigurationError, match="until T2 serializes an approved scorer"):
+        compose_service(
+            Settings(trend_alert_enabled=True),
+            trend_runtime_factory=lambda _arbiter: object(),
+        )
 
 
 def test_generation_reset_invalidates_a_leased_candidate() -> None:

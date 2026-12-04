@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -92,14 +93,18 @@ def compose_service(
     admin: AdminPort | None = None,
     log_path: Path | None = None,
     now_ms: Any = lambda: int(time.time() * 1000),
-    trend_runtime: Any | None = None,
+    trend_runtime_factory: Callable[[ResourceArbiter], Any] | None = None,
 ) -> Service:
     trend_requested = settings.trend_alert_enabled or settings.trend_shadow_enabled
-    if trend_requested and trend_runtime is None:
+    if settings.trend_alert_enabled:
+        raise ConfigurationError(
+            "production trend composition is unavailable until T2 serializes an approved scorer"
+        )
+    if trend_requested and trend_runtime_factory is None:
         raise ConfigurationError(
             "trend runtime requires an explicitly composed frozen T2 evaluator; current T2 is NO_GO"
         )
-    if not trend_requested and trend_runtime is not None:
+    if not trend_requested and trend_runtime_factory is not None:
         raise ConfigurationError("injected trend runtime requires an explicit trend mode")
     secrets = (
         settings.telegram_bot_token or "",
@@ -194,6 +199,9 @@ def compose_service(
     resource_arbiter = ResourceArbiter(
         rapid_concurrency=settings.rapid_verification_concurrency,
         rapid_budget_allowed=rapid_headroom,
+    )
+    trend_runtime = (
+        trend_runtime_factory(resource_arbiter) if trend_runtime_factory is not None else None
     )
     if trend_runtime is not None:
         try:
