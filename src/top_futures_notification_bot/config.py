@@ -8,6 +8,8 @@ from decimal import Decimal
 from pathlib import PurePath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .endpoints import BINANCE_RAPID_WS_URL, is_allowed_rapid_ws_url
+
 
 class ConfigurationError(ValueError):
     """Raised when configuration cannot be parsed or violates invariants."""
@@ -84,6 +86,21 @@ class Settings:
     log_backup_count: int = 3
     log_retention_days: int = 3
 
+    rapid_move_enabled: bool = False
+    rapid_move_ws_url: str = BINANCE_RAPID_WS_URL
+    rapid_ws_stale_seconds: int = 10
+    rapid_ws_reconnect_min_seconds: Decimal = Decimal("1")
+    rapid_ws_reconnect_max_seconds: Decimal = Decimal("30")
+    rapid_ws_reconnect_jitter: Decimal = Decimal("0.20")
+    rapid_ws_rotation_seconds: int = 82_200
+    rapid_ws_rotation_jitter_seconds: int = 300
+    rapid_ws_future_tolerance_seconds: int = 5
+    rapid_ws_invalid_storm_threshold: int = 20
+    rapid_ws_invalid_storm_window_seconds: int = 10
+    rapid_ring_item_cap: int = 120
+    rapid_confirmation_timeout_seconds: int = 10
+    rapid_verification_deadline_seconds: int = 8
+
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
         """Build settings from an environment-like mapping."""
@@ -155,6 +172,45 @@ class Settings:
             log_max_file_mb=integer("LOG_MAX_FILE_MB", defaults.log_max_file_mb),
             log_backup_count=integer("LOG_BACKUP_COUNT", defaults.log_backup_count),
             log_retention_days=integer("LOG_RETENTION_DAYS", defaults.log_retention_days),
+            rapid_move_enabled=boolean("RAPID_MOVE_ENABLED", defaults.rapid_move_enabled),
+            rapid_move_ws_url=text("RAPID_MOVE_WS_URL", defaults.rapid_move_ws_url),
+            rapid_ws_stale_seconds=integer(
+                "RAPID_WS_STALE_SECONDS", defaults.rapid_ws_stale_seconds
+            ),
+            rapid_ws_reconnect_min_seconds=decimal(
+                "RAPID_WS_RECONNECT_MIN_SECONDS", defaults.rapid_ws_reconnect_min_seconds
+            ),
+            rapid_ws_reconnect_max_seconds=decimal(
+                "RAPID_WS_RECONNECT_MAX_SECONDS", defaults.rapid_ws_reconnect_max_seconds
+            ),
+            rapid_ws_reconnect_jitter=decimal(
+                "RAPID_WS_RECONNECT_JITTER", defaults.rapid_ws_reconnect_jitter
+            ),
+            rapid_ws_rotation_seconds=integer(
+                "RAPID_WS_ROTATION_SECONDS", defaults.rapid_ws_rotation_seconds
+            ),
+            rapid_ws_rotation_jitter_seconds=integer(
+                "RAPID_WS_ROTATION_JITTER_SECONDS", defaults.rapid_ws_rotation_jitter_seconds
+            ),
+            rapid_ws_future_tolerance_seconds=integer(
+                "RAPID_WS_FUTURE_TOLERANCE_SECONDS", defaults.rapid_ws_future_tolerance_seconds
+            ),
+            rapid_ws_invalid_storm_threshold=integer(
+                "RAPID_WS_INVALID_STORM_THRESHOLD", defaults.rapid_ws_invalid_storm_threshold
+            ),
+            rapid_ws_invalid_storm_window_seconds=integer(
+                "RAPID_WS_INVALID_STORM_WINDOW_SECONDS",
+                defaults.rapid_ws_invalid_storm_window_seconds,
+            ),
+            rapid_ring_item_cap=integer("RAPID_RING_ITEM_CAP", defaults.rapid_ring_item_cap),
+            rapid_confirmation_timeout_seconds=integer(
+                "RAPID_CONFIRMATION_TIMEOUT_SECONDS",
+                defaults.rapid_confirmation_timeout_seconds,
+            ),
+            rapid_verification_deadline_seconds=integer(
+                "RAPID_VERIFICATION_DEADLINE_SECONDS",
+                defaults.rapid_verification_deadline_seconds,
+            ),
         )
         settings.validate()
         return settings
@@ -183,12 +239,32 @@ class Settings:
             "LOG_MAX_FILE_MB": self.log_max_file_mb,
             "LOG_BACKUP_COUNT": self.log_backup_count,
             "LOG_RETENTION_DAYS": self.log_retention_days,
+            "RAPID_WS_STALE_SECONDS": self.rapid_ws_stale_seconds,
+            "RAPID_WS_ROTATION_SECONDS": self.rapid_ws_rotation_seconds,
+            "RAPID_WS_FUTURE_TOLERANCE_SECONDS": self.rapid_ws_future_tolerance_seconds,
+            "RAPID_WS_INVALID_STORM_THRESHOLD": self.rapid_ws_invalid_storm_threshold,
+            "RAPID_WS_INVALID_STORM_WINDOW_SECONDS": self.rapid_ws_invalid_storm_window_seconds,
+            "RAPID_RING_ITEM_CAP": self.rapid_ring_item_cap,
+            "RAPID_CONFIRMATION_TIMEOUT_SECONDS": self.rapid_confirmation_timeout_seconds,
+            "RAPID_VERIFICATION_DEADLINE_SECONDS": self.rapid_verification_deadline_seconds,
         }
         for name, int_value in positive_ints.items():
             if int_value <= 0:
                 raise ConfigurationError(f"{name} must be greater than zero")
         if self.max_retries < 0:
             raise ConfigurationError("MAX_RETRIES must not be negative")
+        if not is_allowed_rapid_ws_url(self.rapid_move_ws_url):
+            raise ConfigurationError("RAPID_MOVE_WS_URL is not in the production allowlist")
+        if self.rapid_ws_reconnect_min_seconds <= 0:
+            raise ConfigurationError("RAPID_WS_RECONNECT_MIN_SECONDS must be greater than zero")
+        if self.rapid_ws_reconnect_max_seconds < self.rapid_ws_reconnect_min_seconds:
+            raise ConfigurationError("RAPID_WS_RECONNECT_MAX_SECONDS must be >= reconnect minimum")
+        if not Decimal("0") <= self.rapid_ws_reconnect_jitter <= Decimal("1"):
+            raise ConfigurationError("RAPID_WS_RECONNECT_JITTER must be in [0, 1]")
+        if self.rapid_ws_rotation_seconds >= 86_400:
+            raise ConfigurationError("RAPID_WS_ROTATION_SECONDS must be before 24 hours")
+        if self.rapid_ws_rotation_jitter_seconds >= self.rapid_ws_rotation_seconds:
+            raise ConfigurationError("RAPID_WS_ROTATION_JITTER_SECONDS must be below rotation")
 
         nonnegative_decimals = {
             "MIN_24H_QUOTE_VOLUME": self.min_24h_quote_volume,

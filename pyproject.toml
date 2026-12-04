@@ -13,6 +13,7 @@ authors = [{ name = "TopFuturesNotificationBot maintainers" }]
 dependencies = [
   "httpx>=0.28,<1",
   "tzdata>=2025.2; platform_system == 'Windows'",
+  "websockets>=15,<16",
 ]
 
 [project.optional-dependencies]
