@@ -98,6 +98,14 @@ def pending(index: int, *, critical: bool = False) -> RapidPendingEvent:
     )
 
 
+def universe_provider(symbol: str) -> Callable[[], frozenset[str]]:
+    return lambda: frozenset({symbol})
+
+
+def generation_provider(value: list[int]) -> Callable[[], int]:
+    return lambda: value[0]
+
+
 class RaisingSource:
     def __init__(self, failure: Exception) -> None:
         self.failure = failure
@@ -159,6 +167,21 @@ class ProductionFakeTransport:
         self.closed = True
 
 
+class BlockingProductionTransport(ProductionFakeTransport):
+    def __init__(self, symbol: str) -> None:
+        super().__init__(symbol)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def get(
+        self, path: str, *, params: Mapping[str, str | int] | None = None
+    ) -> HttpResponse:
+        if path == "/fapi/v1/ticker/bookTicker":
+            self.started.set()
+            await self.release.wait()
+        return await super().get(path, params=params)
+
+
 class SuccessSender:
     def __init__(self) -> None:
         self.calls = 0
@@ -167,6 +190,27 @@ class SuccessSender:
         deadline.remaining()
         self.calls += 1
         return DeliveryResult(True, len(parts), len(parts))
+
+
+class BlockingFailureSender:
+    def __init__(self, *, ambiguous: bool = False) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.ambiguous = ambiguous
+        self.calls = 0
+
+    async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
+        self.calls += 1
+        self.started.set()
+        await self.release.wait()
+        return DeliveryResult(
+            False,
+            0,
+            len(parts),
+            1,
+            self.ambiguous,
+            "AMBIGUOUS_TIMEOUT" if self.ambiguous else "TELEGRAM_429",
+        )
 
 
 class RecordingSender:
@@ -366,6 +410,104 @@ def production_periodic_pipeline(
 
 
 class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_r4_flt_generation_reset_while_rest_verify_awaits(self) -> None:
+        event = pending(1)
+        transport = BlockingProductionTransport(event.symbol)
+        governor = RequestWeightGovernor(
+            limit=2400,
+            headroom=Decimal("0.25"),
+            monotonic=time.monotonic,
+            epoch_seconds=time.time,
+        )
+        client = BinanceHttpClient(
+            transport=transport,
+            governor=governor,
+            max_retries=0,
+            circuit=IpBanCircuit(),
+            request_timeout_seconds=1,
+        )
+        generation = [1]
+        queue = RapidPendingQueue()
+        queue.offer(event)
+        sender = SuccessSender()
+        state = RapidStateStore()
+        coordinator = RapidCoordinator(
+            enabled=True,
+            dry_run=False,
+            queue=queue,
+            verifier=RapidRestVerifier(
+                source=ProductionRapidVerificationSource(client),
+                universe=lambda: frozenset({event.symbol}),
+                now_ms=lambda: NOW,
+                current_generation=lambda: generation[0],
+            ),
+            sender=sender,
+            state=state,
+            arbiter=ResourceArbiter(),
+            rate_cap=RapidRateCap(),
+            now_ms=lambda: NOW,
+            generation=lambda: generation[0],
+        )
+        task = asyncio.create_task(coordinator.process_one())
+        await transport.started.wait()
+        generation[0] += 1
+        queue.invalidate_all()
+        transport.release.set()
+        self.assertIs(await task, ReasonCode.RAPID_SYMBOL_OUT_OF_SCOPE)
+        self.assertEqual(sender.calls, 0)
+        self.assertEqual(state.snapshot().version, 0)
+        await coordinator.shutdown()
+        await client.aclose()
+
+    async def test_r4_flt_generation_reset_during_failed_and_ambiguous_send(self) -> None:
+        for ambiguous in (False, True):
+            event = pending(1)
+            generation = [1]
+            queue = RapidPendingQueue()
+            queue.offer(event)
+            sender = BlockingFailureSender(ambiguous=ambiguous)
+            state = RapidStateStore()
+            client = BinanceHttpClient(
+                transport=ProductionFakeTransport(event.symbol),
+                governor=RequestWeightGovernor(
+                    limit=2400,
+                    headroom=Decimal("0.25"),
+                    monotonic=time.monotonic,
+                    epoch_seconds=time.time,
+                ),
+                max_retries=0,
+                circuit=IpBanCircuit(),
+                request_timeout_seconds=1,
+            )
+            coordinator = RapidCoordinator(
+                enabled=True,
+                dry_run=False,
+                queue=queue,
+                verifier=RapidRestVerifier(
+                    source=ProductionRapidVerificationSource(client),
+                    universe=universe_provider(event.symbol),
+                    now_ms=lambda: NOW,
+                    current_generation=generation_provider(generation),
+                ),
+                sender=sender,
+                state=state,
+                arbiter=ResourceArbiter(),
+                rate_cap=RapidRateCap(),
+                now_ms=lambda: NOW,
+                generation=generation_provider(generation),
+            )
+            task = asyncio.create_task(coordinator.process_one())
+            await sender.started.wait()
+            generation[0] += 1
+            queue.invalidate_all()
+            sender.release.set()
+            self.assertIs(await task, ReasonCode.RAPID_TELEGRAM_FAILED)
+            self.assertEqual(sender.calls, 1)
+            self.assertEqual(state.snapshot().version, 0)
+            self.assertEqual(coordinator.counters.sent, 0)
+            await coordinator.shutdown()
+            await client.aclose()
+
     async def test_r4_joint_scheduler_orchestrator_and_rapid_share_resources(self) -> None:
         arbiter = ResourceArbiter(rapid_concurrency=4)
         recording = RecordingSender()
@@ -505,13 +647,13 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
         baseline = tracemalloc.get_traced_memory()[0]
         latencies: list[float] = []
         await coordinator.start()
-        for event in events:
+        for expected, event in enumerate(events, 1):
             rapid_clock[0] += 1_100
             async with arbiter.periodic_slot():
                 self.assertEqual(arbiter.active_rapid, 0)
             queue.offer(event)
             started = time.perf_counter()
-            while queue.depth:
+            while coordinator.counters.verified + coordinator.counters.rejected < expected:
                 await asyncio.sleep(0.001)
             latencies.append(time.perf_counter() - started)
         gc.collect()
@@ -524,6 +666,13 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue.depth, 0)
         self.assertLessEqual(coordinator.worker_count, 4)
         self.assertEqual(coordinator.health().workers, 4)
+        self.assertEqual(coordinator.counters.verified, 288)
+        self.assertEqual(coordinator.counters.rejected, 0)
+        self.assertEqual(coordinator.counters.failed, 0)
+        self.assertEqual(coordinator.counters.sent, 0)
+        self.assertEqual(coordinator.state.snapshot().version, 0)
+        self.assertEqual(transport.calls.count("/fapi/v1/ticker/bookTicker"), 288)
+        self.assertEqual(transport.calls.count("/fapi/v1/premiumIndex"), 288)
         weight = await governor.snapshot()
         self.assertGreaterEqual(Decimal(weight.remaining) / Decimal(weight.usable), Decimal("0.25"))
         await coordinator.shutdown()
@@ -533,7 +682,14 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
             for task in asyncio.all_tasks()
             if not task.done() and task is not asyncio.current_task()
         }
-        self.assertFalse(named & {"rapid-market-snapshot", "rapid-ws-client", "rapid-worker-0"})
+        self.assertFalse(
+            any(
+                name == "rapid-market-snapshot"
+                or name == "rapid-ws-client"
+                or name.startswith("rapid-worker-")
+                for name in named
+            )
+        )
 
     async def test_r4_e2e_production_source_coordinator_and_shared_arbiter(self) -> None:
         event = pending(1)
