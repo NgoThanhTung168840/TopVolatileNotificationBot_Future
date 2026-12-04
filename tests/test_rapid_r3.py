@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import asyncio
+import unittest
+from decimal import Decimal
+
+from top_futures_notification_bot.config import ConfigurationError, Settings
+from top_futures_notification_bot.domain import ReasonCode
+from top_futures_notification_bot.rapid_alerting import (
+    RapidCoordinator,
+    RapidRateCap,
+    ResourceArbiter,
+    render_rapid_alert,
+)
+from top_futures_notification_bot.rapid_detection import (
+    RapidDirection,
+    RapidLevel,
+    RapidPendingEvent,
+)
+from top_futures_notification_bot.rapid_event_parser import RapidPriceObservation
+from top_futures_notification_bot.rapid_queue import RapidPendingQueue
+from top_futures_notification_bot.rapid_state import RapidStateStore
+from top_futures_notification_bot.rapid_verifier import RapidRestVerifier
+from top_futures_notification_bot.telegram import DeliveryResult
+
+NOW = 1_796_342_400_000
+
+
+def pending(
+    symbol: str = "BTCUSDT",
+    *,
+    level: RapidLevel = RapidLevel.EXTREME,
+    event_time_ms: int = NOW,
+) -> RapidPendingEvent:
+    current = RapidPriceObservation(symbol, event_time_ms, Decimal("120"), 1.0)
+    reference = RapidPriceObservation(symbol, event_time_ms - 60_000, Decimal("100"), 1.0)
+    return RapidPendingEvent(
+        symbol,
+        RapidDirection.UP,
+        level,
+        current,
+        reference,
+        None,
+        Decimal("20"),
+        None,
+        (event_time_ms - 2, event_time_ms - 1, event_time_ms),
+        Decimal("20"),
+    )
+
+
+def book(symbol: str = "BTCUSDT", *, bid: str = "119.98", ask: str = "120.02") -> dict:
+    return {
+        "symbol": symbol,
+        "bidPrice": bid,
+        "bidQty": "100",
+        "askPrice": ask,
+        "askQty": "100",
+        "time": NOW,
+    }
+
+
+def premium(symbol: str = "BTCUSDT", *, mark: str = "120") -> dict:
+    return {
+        "symbol": symbol,
+        "markPrice": mark,
+        "indexPrice": "120",
+        "lastFundingRate": "0.0001",
+        "time": NOW,
+    }
+
+
+class FakeSource:
+    def __init__(self) -> None:
+        self.book_calls = 0
+        self.premium_calls = 0
+
+    async def books(self):
+        self.book_calls += 1
+        await asyncio.sleep(0)
+        return [book()]
+
+    async def premiums(self):
+        self.premium_calls += 1
+        await asyncio.sleep(0)
+        return [premium()]
+
+
+class FakeSender:
+    def __init__(self, success: bool = True, callback=None) -> None:
+        self.success = success
+        self.callback = callback
+        self.calls = 0
+
+    async def send(self, parts, *, deadline):
+        self.calls += 1
+        if self.callback is not None:
+            self.callback()
+        return DeliveryResult(self.success, int(self.success), len(parts))
+
+
+class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
+    async def test_r3_ver_singleflight_four_events_one_b05_and_b06(self) -> None:
+        source = FakeSource()
+        verifier = RapidRestVerifier(
+            source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
+        )
+        results = await asyncio.gather(*(verifier.verify(pending()) for _ in range(4)))
+        self.assertTrue(all(result.value is not None for result in results))
+        self.assertEqual((source.book_calls, source.premium_calls), (1, 1))
+
+    async def test_r3_ver_fail_closed_boundaries(self) -> None:
+        source = FakeSource()
+        verifier = RapidRestVerifier(
+            source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
+        )
+        self.assertIsNotNone((await verifier.verify(pending())).value)
+        source = FakeSource()
+        source.books = lambda: _value([book(bid="100", ask="101")])
+        verifier = RapidRestVerifier(
+            source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
+        )
+        self.assertEqual(
+            (await verifier.verify(pending())).reason, ReasonCode.RAPID_SPREAD_TOO_WIDE
+        )
+        source = FakeSource()
+        source.premiums = lambda: _value([premium(mark="117")])
+        verifier = RapidRestVerifier(
+            source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
+        )
+        self.assertEqual(
+            (await verifier.verify(pending())).reason,
+            ReasonCode.RAPID_LAST_MARK_DIVERGENCE,
+        )
+
+    async def test_r3_arb_periodic_has_priority_and_cancellation_releases(self) -> None:
+        arbiter = ResourceArbiter(rapid_concurrency=1)
+        await arbiter.set_periodic(True)
+        entered = asyncio.Event()
+
+        async def wait_slot() -> None:
+            async with arbiter.rapid_slot() as acquired:
+                self.assertTrue(acquired)
+                entered.set()
+
+        task = asyncio.create_task(wait_slot())
+        await asyncio.sleep(0)
+        self.assertFalse(entered.is_set())
+        await arbiter.set_periodic(False)
+        await task
+        self.assertEqual(arbiter.active_rapid, 0)
+
+    async def test_r3_tg_global_cap_is_atomic_and_boundary_expires(self) -> None:
+        clock = [0.0]
+        cap = RapidRateCap(monotonic=lambda: clock[0])
+        results = await asyncio.gather(*(cap.reserve() for _ in range(7)))
+        self.assertEqual(results.count(True), 6)
+        clock[0] = 60.0
+        self.assertTrue(await cap.reserve())
+
+
+class RapidR3CoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    async def make_coordinator(self, *, dry_run: bool = False, sender=None):
+        queue = RapidPendingQueue()
+        queue.offer(pending())
+        verifier = RapidRestVerifier(
+            source=FakeSource(), universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
+        )
+        state = RapidStateStore()
+        sender = sender or FakeSender()
+        coordinator = RapidCoordinator(
+            enabled=True,
+            dry_run=dry_run,
+            queue=queue,
+            verifier=verifier,
+            sender=sender,
+            state=state,
+            arbiter=ResourceArbiter(),
+            rate_cap=RapidRateCap(),
+            now_ms=lambda: NOW,
+        )
+        return coordinator, state, sender
+
+    async def test_rm_g05_success_commits_and_failure_does_not(self) -> None:
+        coordinator, state, _ = await self.make_coordinator()
+        self.assertIsNone(await coordinator.process_one())
+        self.assertEqual(state.snapshot().version, 1)
+        coordinator, state, _ = await self.make_coordinator(sender=FakeSender(False))
+        self.assertEqual(
+            await coordinator.process_one(), ReasonCode.RAPID_TELEGRAM_FAILED
+        )
+        self.assertEqual(state.snapshot().version, 0)
+
+    async def test_rm_g08_dry_run_has_no_send_or_committed_state(self) -> None:
+        coordinator, state, sender = await self.make_coordinator(dry_run=True)
+        self.assertIsNone(await coordinator.process_one())
+        self.assertEqual(sender.calls, 0)
+        self.assertEqual(state.snapshot().version, 0)
+
+    async def test_r3_sta_coalesce_during_send_commits_actual_sent_claim(self) -> None:
+        coordinator, state, _ = await self.make_coordinator()
+        replacement = pending(event_time_ms=NOW + 1)
+        coordinator.sender = FakeSender(callback=lambda: coordinator.queue.offer(replacement))
+        self.assertIsNone(await coordinator.process_one())
+        snapshot = state.snapshot()
+        committed = snapshot.states[("BTCUSDT", RapidDirection.UP)]
+        self.assertIs(committed.sent_level, RapidLevel.EXTREME)
+        self.assertEqual(coordinator.queue.depth, 1)
+
+    async def test_r3_sta_extreme_then_critical_is_single_upgrade(self) -> None:
+        coordinator, state, sender = await self.make_coordinator()
+        self.assertIsNone(await coordinator.process_one())
+        coordinator.queue.offer(pending(level=RapidLevel.CRITICAL))
+        self.assertIsNone(await coordinator.process_one())
+        self.assertEqual(sender.calls, 2)
+        self.assertIs(
+            state.snapshot().states[("BTCUSDT", RapidDirection.UP)].sent_level,
+            RapidLevel.CRITICAL,
+        )
+
+    async def test_r3_iso_disabled_never_leases_or_calls_network(self) -> None:
+        coordinator, state, sender = await self.make_coordinator()
+        coordinator.enabled = False
+        self.assertIsNone(await coordinator.process_one())
+        self.assertEqual((sender.calls, state.snapshot().version), (0, 0))
+
+
+class RapidR3RendererTests(unittest.TestCase):
+    def test_r3_cfg_defaults_and_invalid_limits_fail_closed(self) -> None:
+        settings = Settings.from_env({})
+        self.assertFalse(settings.rapid_move_enabled)
+        self.assertEqual(settings.rapid_verification_concurrency, 4)
+        self.assertEqual(settings.rapid_telegram_max_alerts_per_minute, 6)
+        for key in (
+            "RAPID_MOVE_VERIFICATION_CONCURRENCY",
+            "RAPID_MOVE_PENDING_QUEUE_CAPACITY",
+            "RAPID_MOVE_TELEGRAM_MAX_ALERTS_PER_MINUTE",
+        ):
+            with self.assertRaises(ConfigurationError):
+                Settings.from_env({key: "0"})
+
+    def test_rm_g06_neutral_required_fields_and_no_slow_data(self) -> None:
+        async def verify():
+            verifier = RapidRestVerifier(
+                source=FakeSource(),
+                universe=lambda: frozenset({"BTCUSDT"}),
+                now_ms=lambda: NOW,
+            )
+            return await verifier.verify(pending())
+
+        result = asyncio.run(verify())
+        assert result.value is not None
+        rendered = "".join(render_rapid_alert(result.value, now_ms=NOW))
+        for field in ("BTCUSDT", "Return 60s", "Last:", "Mark:", "Spread:", "Top book:"):
+            self.assertIn(field, rendered)
+        for forbidden in ("LONG", "SHORT", "BUY", "SELL", "Funding", "Open Interest"):
+            self.assertNotIn(forbidden, rendered)
+
+
+async def _value(value):
+    return value
