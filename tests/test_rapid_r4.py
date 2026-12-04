@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import inspect
 import io
 import statistics
 import time
@@ -657,6 +658,10 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RapidR4LoadAndSoakTests(unittest.TestCase):
+    def test_r4_oracle_evidence_is_required_by_contract(self) -> None:
+        parameter = inspect.signature(reconcile_window).parameters["oracle"]
+        self.assertIs(parameter.default, inspect.Parameter.empty)
+
     def test_r4_live_tool_is_blocked_without_explicit_opt_in_and_official_url(self) -> None:
         output = io.StringIO()
         with (
