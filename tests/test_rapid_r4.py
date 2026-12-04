@@ -254,9 +254,31 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(recording.groups), 2)
         self.assertEqual(periodic_state.committed, {})
         self.assertEqual(queue.depth, 0)
+        control_sender = RecordingSender()
+        control_arbiter = ResourceArbiter()
+        control_state = ReportState()
+        control_pipeline = EmptyPeriodicPipeline(control_arbiter)
+        control_clock = AcceleratedClock(NOW)
+        control_scheduler = Scheduler(
+            orchestrator=BatchOrchestrator(
+                pipeline=control_pipeline,
+                delivery=SerializedSender(control_sender),
+                state=control_state,
+                display_timezone="UTC",
+            ),
+            grace_seconds=0,
+            batch_timeout_seconds=5,
+            now_ms=control_clock.current_ms,
+            sleep=control_clock.sleep,
+        )
+        await control_scheduler.run_once_next_window()
+        self.assertIn(control_sender.groups[0], recording.groups)
+        self.assertEqual(pipeline.calls, control_pipeline.calls)
+        self.assertEqual(periodic_state.committed, control_state.committed)
         weight = await governor.snapshot()
         self.assertGreaterEqual(Decimal(weight.remaining) / Decimal(weight.usable), Decimal("0.25"))
         await scheduler.shutdown(timeout_seconds=1)
+        await control_scheduler.shutdown(timeout_seconds=1)
         await coordinator.shutdown()
         await client.aclose()
 
