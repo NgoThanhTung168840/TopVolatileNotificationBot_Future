@@ -72,6 +72,7 @@ class RapidWsCounters:
     stale_disconnects: int = 0
     rotations: int = 0
     invalid_storms: int = 0
+    remote_disconnects: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +188,7 @@ class RapidWsClient:
                     self._on_generation_reset(self._generation)
                     self._ready, self._degraded, self._health_reason = True, False, None
                     outcome = await self._session(connection)
+                    self._apply_outcome(outcome)
                     if outcome.planned_rotation or outcome.duration_seconds >= self._healthy_reset:
                         delay = self._backoff_min
                 except asyncio.CancelledError:
@@ -273,6 +275,22 @@ class RapidWsClient:
 
     def _session_outcome(self, end: SessionEnd, started: float) -> SessionOutcome:
         return SessionOutcome(end, max(0, self._monotonic() - started))
+
+    def _apply_outcome(self, outcome: SessionOutcome) -> None:
+        self._ready = False
+        if outcome.end is SessionEnd.STALE:
+            self._degraded = True
+            self._health_reason = ReasonCode.RAPID_WS_STALE
+        elif outcome.end is SessionEnd.REMOTE_ERROR:
+            self.counters.remote_disconnects += 1
+            self._degraded = True
+            self._health_reason = ReasonCode.RAPID_WS_REMOTE_ERROR
+        elif outcome.end is SessionEnd.INVALID_STORM:
+            self._degraded = True
+            self._health_reason = ReasonCode.RAPID_INVALID_STORM
+        else:
+            self._degraded = False
+            self._health_reason = None
 
     def _storm_detected(self, invalid_times: deque[float]) -> bool:
         cutoff = self._monotonic() - self._storm_window

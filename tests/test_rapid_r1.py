@@ -23,6 +23,7 @@ from top_futures_notification_bot.rapid_event_parser import (
 from top_futures_notification_bot.rapid_ws_client import (
     RapidConnection,
     RapidWsClient,
+    RapidWsHealth,
     RapidWsSubsystem,
 )
 
@@ -182,6 +183,7 @@ class FakeConnection(RapidConnection):
         self.close_calls = 0
         self.ping_calls = 0
         self.never_close = False
+        self.ping_fails = False
 
     async def recv(self) -> str | bytes:
         item = await self.frames.get()
@@ -191,6 +193,8 @@ class FakeConnection(RapidConnection):
 
     async def ping(self) -> Awaitable[float]:
         self.ping_calls += 1
+        if self.ping_fails:
+            raise TimeoutError("pong missing")
         future: asyncio.Future[float] = asyncio.get_running_loop().create_future()
         future.set_result(0.001)
         return future
@@ -451,3 +455,52 @@ class RapidR1LifecycleTests(unittest.TestCase):
             await asyncio.sleep(0.001)
         await client.shutdown(0.1)
         self.assertEqual(delays[:3], [0.001, 0.002, 0.001])
+
+    def test_r1_health_snapshot_during_backoff_for_all_session_outcomes(self) -> None:
+        asyncio.run(self._health_outcomes())
+
+    async def _health_outcomes(self) -> None:
+        async def capture_case(
+            connection: FakeConnection, *, stale: float = 10, rotation: float = 3600
+        ) -> RapidWsHealth:
+            snapshots: list[RapidWsHealth] = []
+            client: RapidWsClient
+
+            def capture(_delay: float) -> None:
+                snapshots.append(client.health_snapshot())
+
+            client = self.client(
+                FakeConnector(connection),
+                stale=stale,
+                rotation=rotation,
+                on_backoff=capture,
+            )
+            await client.start()
+            for _ in range(100):
+                if snapshots:
+                    break
+                await asyncio.sleep(0.001)
+            await client.shutdown(0.1)
+            return snapshots[0]
+
+        stale_connection = FakeConnection()
+        stale_connection.ping_fails = True
+        stale = await capture_case(stale_connection, stale=0.001)
+        self.assertFalse(stale.ready)
+        self.assertTrue(stale.degraded)
+        self.assertEqual(stale.reason, ReasonCode.RAPID_WS_STALE)
+        self.assertEqual(stale.counters.stale_disconnects, 1)
+
+        remote_connection = FakeConnection()
+        await remote_connection.frames.put(OSError("remote close"))
+        remote = await capture_case(remote_connection)
+        self.assertFalse(remote.ready)
+        self.assertTrue(remote.degraded)
+        self.assertEqual(remote.reason, ReasonCode.RAPID_WS_REMOTE_ERROR)
+        self.assertEqual(remote.counters.remote_disconnects, 1)
+
+        rotation = await capture_case(FakeConnection(), stale=1, rotation=0.001)
+        self.assertFalse(rotation.ready)
+        self.assertFalse(rotation.degraded)
+        self.assertIsNone(rotation.reason)
+        self.assertEqual(rotation.counters.rotations, 1)
