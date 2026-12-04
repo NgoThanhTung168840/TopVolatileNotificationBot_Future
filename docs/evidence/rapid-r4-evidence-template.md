@@ -17,6 +17,9 @@
 | Live reconciliation 30/30 | NOT_RUN | |
 | Real dry-run >=24h | NOT_RUN | |
 | Telegram test-chat canary | BLOCKED | Token/test chat not supplied |
+| Pilot 3–7 days | NOT_RUN | |
+| Baseline periodic readiness | NOT_RUN | Output/state digest comparison required |
+| Approved configuration | NOT_RUN | Redacted digest and owner sign-off required |
 | Rollback/outage/token-rotation drills | NOT_RUN | |
 | Explicit owner approval | NOT_RUN | |
 

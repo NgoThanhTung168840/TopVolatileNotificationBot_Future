@@ -11,7 +11,10 @@ from typing import Any
 from top_futures_notification_bot.endpoints import BINANCE_RAPID_WS_URL
 from top_futures_notification_bot.rapid_detection import RapidRingBuffers
 from top_futures_notification_bot.rapid_event_parser import parse_rapid_frame
-from top_futures_notification_bot.rapid_resilience import reconcile_window
+from top_futures_notification_bot.rapid_resilience import (
+    IndependentEventTimeOracle,
+    reconcile_window,
+)
 from top_futures_notification_bot.rapid_ws_client import WebsocketsConnector
 
 
@@ -23,6 +26,7 @@ async def collect_reconciliation(
     connector = WebsocketsConnector()
     connection = await connector.connect(BINANCE_RAPID_WS_URL)
     ring = RapidRingBuffers(now_ms=lambda: int(time.time() * 1000))
+    oracle = IndependentEventTimeOracle()
     rows: list[dict[str, Any]] = []
     try:
         async with asyncio.timeout(deadline_seconds):
@@ -36,18 +40,27 @@ async def collect_reconciliation(
                     future_tolerance_ms=5_000,
                 )
                 for observation in parsed.accepted:
+                    oracle_result = oracle.accept(observation)
                     if ring.accept(observation).observation is None:
                         continue
                     window = ring.evaluate(observation)
-                    if window.evaluation is None:
+                    if window.evaluation is None or oracle_result is None:
                         continue
-                    row = reconcile_window(len(rows) + 1, window.evaluation)
+                    row = reconcile_window(len(rows) + 1, window.evaluation, oracle=oracle_result)
                     rows.append(
                         {
-                            "sample": row.sample,
+                            "sample_id": row.sample_id,
+                            "capture_utc": row.capture_utc,
+                            "source": row.source,
+                            "schema": row.schema,
                             "symbol": row.symbol,
-                            "reference_age_ms": row.reference_age_ms,
-                            "exact_match": row.exact_match,
+                            "currentE": row.current_event_time_ms,
+                            "cutoffE": row.cutoff_event_time_ms,
+                            "referenceE": row.reference_event_time_ms,
+                            "engine_return_percent": str(row.engine_return_percent),
+                            "oracle_return_percent": str(row.oracle_return_percent),
+                            "delta_percent": str(row.delta_percent),
+                            "valid": row.valid,
                         }
                     )
                     if len(rows) == samples:
@@ -85,7 +98,7 @@ def main() -> int:
     print(
         json.dumps(
             {
-                "status": "PASS" if all(row["exact_match"] for row in rows) else "NO_GO",
+                "status": "PASS" if all(row["valid"] for row in rows) else "NO_GO",
                 "samples": len(rows),
                 "rows": rows,
             },

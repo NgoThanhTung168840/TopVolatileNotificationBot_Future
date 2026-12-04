@@ -14,6 +14,9 @@
 | Live WSS reconciliation 30/30 | NOT_RUN | Explicit opt-in tool supplied; network run not performed |
 | Real dry-run >=24h | NOT_RUN | Requires elapsed wall time and production-like host |
 | Telegram test-chat canary | BLOCKED | No test-chat token/approval supplied |
+| Pilot 3–7 days | NOT_RUN | Requires elapsed wall time and owner oversight |
+| Baseline periodic readiness | NOT_RUN | Production-like comparison not executed |
+| Approved configuration | NOT_RUN | Owner has not approved a redacted config digest |
 | Rollback/outage/token-rotation drills | NOT_RUN | Operator execution required |
 | Explicit production approval | NOT_RUN | Owner decision required |
 

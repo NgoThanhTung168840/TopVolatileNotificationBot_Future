@@ -60,4 +60,4 @@ Chỉ public Binance WSS, không API key, không Telegram:
 python scripts/rapid_live_reconcile.py --symbols BTCUSDT,ETHUSDT --deadline-seconds 180 --i-understand-live-public-network
 ```
 
-Output chỉ chứa sample index, symbol, reference age và exact-match; không chứa raw frame/price/token. Thất bại hoặc thiếu 30 sample là NO-GO.
+Output chỉ chứa sample ID, capture UTC, public source/schema, symbol, current/cutoff/reference event time, engine/oracle return, delta và validity; không chứa raw frame/price/token. Oracle chọn độc lập latest `E<=cutoff` trong tolerance, không dùng ring implementation của detector. Thất bại hoặc thiếu 30 sample là NO-GO.

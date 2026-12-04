@@ -2,13 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import io
 import statistics
 import time
 import tracemalloc
 import unittest
 from collections.abc import Mapping
+from contextlib import redirect_stdout
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
+
+from scripts import rapid_live_reconcile
 
 from top_futures_notification_bot.binance_http import (
     BatchDeadline,
@@ -18,12 +24,19 @@ from top_futures_notification_bot.binance_http import (
     IpBanCircuit,
     IpBanned,
     RateLimited,
+    RequestRejected,
 )
 from top_futures_notification_bot.domain import ReasonCode
+from top_futures_notification_bot.endpoints import (
+    BINANCE_RAPID_WS_URL,
+    is_allowed_rapid_ws_url,
+)
+from top_futures_notification_bot.orchestration import BatchOrchestrator, PipelineSnapshot
 from top_futures_notification_bot.rapid_alerting import (
     RapidCoordinator,
     RapidRateCap,
     ResourceArbiter,
+    SerializedSender,
 )
 from top_futures_notification_bot.rapid_detection import (
     RapidDirection,
@@ -36,6 +49,7 @@ from top_futures_notification_bot.rapid_event_parser import RapidPriceObservatio
 from top_futures_notification_bot.rapid_queue import RapidPendingQueue
 from top_futures_notification_bot.rapid_resilience import (
     EvidenceStatus,
+    IndependentEventTimeOracle,
     reconcile_window,
     repository_candidate_evidence,
 )
@@ -44,6 +58,9 @@ from top_futures_notification_bot.rapid_verifier import (
     ProductionRapidVerificationSource,
     RapidRestVerifier,
 )
+from top_futures_notification_bot.scheduler import Scheduler
+from top_futures_notification_bot.selection import build_market_context
+from top_futures_notification_bot.state import ReportState
 from top_futures_notification_bot.telegram import DeliveryResult
 from top_futures_notification_bot.weight import RequestWeightGovernor
 
@@ -138,7 +155,111 @@ class SuccessSender:
         return DeliveryResult(True, len(parts), len(parts))
 
 
+class RecordingSender:
+    def __init__(self) -> None:
+        self.groups: list[tuple[str, ...]] = []
+
+    async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
+        deadline.remaining()
+        self.groups.append(parts)
+        await asyncio.sleep(0)
+        return DeliveryResult(True, len(parts), len(parts))
+
+
+class EmptyPeriodicPipeline:
+    def __init__(self, arbiter: ResourceArbiter) -> None:
+        self.arbiter = arbiter
+        self.calls: list[int] = []
+
+    async def build(self, *, as_of_ms: int, deadline: BatchDeadline) -> PipelineSnapshot:
+        async with self.arbiter.periodic_slot():
+            deadline.remaining()
+            self.calls.append(as_of_ms)
+            await asyncio.sleep(0)
+            return PipelineSnapshot((), build_market_context({}, all_candle_metrics={}), 0, 0, 0, 0)
+
+
+class AcceleratedClock:
+    def __init__(self, now_ms: int) -> None:
+        self.now_ms = now_ms
+
+    def current_ms(self) -> int:
+        return self.now_ms
+
+    async def sleep(self, seconds: float) -> None:
+        self.now_ms += int(seconds * 1_000)
+        await asyncio.sleep(0)
+
+
 class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_r4_joint_scheduler_orchestrator_and_rapid_share_resources(self) -> None:
+        arbiter = ResourceArbiter(rapid_concurrency=4)
+        recording = RecordingSender()
+        serialized = SerializedSender(recording)
+        periodic_state = ReportState()
+        pipeline = EmptyPeriodicPipeline(arbiter)
+        orchestrator = BatchOrchestrator(
+            pipeline=pipeline,
+            delivery=serialized,
+            state=periodic_state,
+            display_timezone="UTC",
+        )
+        clock = AcceleratedClock(NOW)
+        scheduler = Scheduler(
+            orchestrator=orchestrator,
+            grace_seconds=0,
+            batch_timeout_seconds=5,
+            now_ms=clock.current_ms,
+            sleep=clock.sleep,
+        )
+
+        event = pending(1)
+        transport = ProductionFakeTransport(event.symbol)
+        governor = RequestWeightGovernor(
+            limit=2400,
+            headroom=Decimal("0.25"),
+            monotonic=time.monotonic,
+            epoch_seconds=time.time,
+        )
+        client = BinanceHttpClient(
+            transport=transport,
+            governor=governor,
+            max_retries=0,
+            circuit=IpBanCircuit(),
+            request_timeout_seconds=1,
+        )
+        queue = RapidPendingQueue()
+        queue.offer(event)
+        coordinator = RapidCoordinator(
+            enabled=True,
+            dry_run=False,
+            queue=queue,
+            verifier=RapidRestVerifier(
+                source=ProductionRapidVerificationSource(client),
+                universe=lambda: frozenset({event.symbol}),
+                now_ms=lambda: NOW + 1,
+            ),
+            sender=serialized,
+            state=RapidStateStore(),
+            arbiter=arbiter,
+            rate_cap=RapidRateCap(),
+            now_ms=lambda: NOW + 1,
+        )
+        periodic_outcome, rapid_reason = await asyncio.gather(
+            scheduler.run_once_next_window(), coordinator.process_one()
+        )
+        self.assertIsNotNone(periodic_outcome)
+        self.assertIsNone(rapid_reason)
+        self.assertEqual(len(pipeline.calls), 1)
+        self.assertEqual(len(recording.groups), 2)
+        self.assertEqual(periodic_state.committed, {})
+        self.assertEqual(queue.depth, 0)
+        weight = await governor.snapshot()
+        self.assertGreaterEqual(Decimal(weight.remaining) / Decimal(weight.usable), Decimal("0.25"))
+        await scheduler.shutdown(timeout_seconds=1)
+        await coordinator.shutdown()
+        await client.aclose()
+
     async def test_r4_soak_288_cycles_through_production_rest_and_coordinator(self) -> None:
         events = tuple(pending(index) for index in range(288))
         symbols = tuple(event.symbol for event in events)
@@ -195,7 +316,8 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(peak - baseline, 20 * 1024 * 1024)
         self.assertEqual(queue.depth, 0)
         self.assertLessEqual(coordinator.worker_count, 4)
-        self.assertGreaterEqual((await governor.snapshot()).remaining, 25)
+        weight = await governor.snapshot()
+        self.assertGreaterEqual(Decimal(weight.remaining) / Decimal(weight.usable), Decimal("0.25"))
         await coordinator.shutdown()
         await client.aclose()
         named = {
@@ -250,7 +372,9 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
             ["/fapi/v1/ticker/bookTicker", "/fapi/v1/premiumIndex"],
         )
         snapshot = await governor.snapshot()
-        self.assertGreaterEqual(snapshot.remaining, 25)
+        self.assertGreaterEqual(
+            Decimal(snapshot.remaining) / Decimal(snapshot.usable), Decimal("0.25")
+        )
         await coordinator.shutdown()
         await client.aclose()
         self.assertTrue(transport.closed)
@@ -260,6 +384,8 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
             (RateLimited(1), ReasonCode.RAPID_RATE_LIMITED),
             (IpBanned(60), ReasonCode.RAPID_BANNED_418),
             (ContractError("schema"), ReasonCode.RAPID_SCHEMA_MISMATCH),
+            (TimeoutError(), ReasonCode.RAPID_VERIFY_TIMEOUT),
+            (RequestRejected(500), ReasonCode.RAPID_SCHEMA_MISMATCH),
         )
         event = pending(1)
         for failure, expected in cases:
@@ -271,6 +397,19 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
             result = await verifier.verify(event)
             self.assertIsNone(result.value)
             self.assertIs(result.reason, expected)
+
+    async def test_r4_flt_disconnect_generation_matrix_clears_every_phase(self) -> None:
+        phases = ("warmup", "confirmation", "queued", "leased", "verify", "send")
+        for phase in phases:
+            queue = RapidPendingQueue()
+            if phase not in {"warmup", "confirmation"}:
+                queue.offer(pending(1))
+            lease = queue.lease() if phase in {"leased", "verify", "send"} else None
+            queue.invalidate_all()
+            self.assertEqual(queue.depth, 0, phase)
+            self.assertIsNone(queue.lease(), phase)
+            if lease is not None:
+                self.assertFalse(queue.is_current(lease), phase)
 
     async def test_r4_arb_joint_periodic_priority_and_rapid_bound(self) -> None:
         arbiter = ResourceArbiter(rapid_concurrency=4)
@@ -311,6 +450,20 @@ class RapidR4FaultTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RapidR4LoadAndSoakTests(unittest.TestCase):
+    def test_r4_live_tool_is_blocked_without_explicit_opt_in_and_official_url(self) -> None:
+        output = io.StringIO()
+        with (
+            patch("sys.argv", ["rapid_live_reconcile.py", "--symbols", "BTCUSDT"]),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(rapid_live_reconcile.main(), 2)
+        self.assertIn('"status": "BLOCKED"', output.getvalue())
+        self.assertTrue(is_allowed_rapid_ws_url(BINANCE_RAPID_WS_URL))
+        source = Path(rapid_live_reconcile.__file__).read_text(encoding="utf-8").lower()
+        self.assertNotIn("telegram", source.replace("never contacts telegram", ""))
+        self.assertNotIn("authorization", source)
+        self.assertNotIn("api_key", source)
+
     def test_r4_load_full_universe_burst_is_bounded(self) -> None:
         queue = RapidPendingQueue(capacity=100)
         tracemalloc.start()
@@ -348,8 +501,9 @@ class RapidR4LoadAndSoakTests(unittest.TestCase):
     def test_r4_live_30_window_reconciliation_is_exact_and_redacted(self) -> None:
         rows = []
         for sample in range(1, 31):
-            reference = observation("BTCUSDT", NOW + sample - 60_000, "100")
-            current = observation("BTCUSDT", NOW + sample, "115")
+            symbol = f"S{sample:04d}USDT"
+            reference = observation(symbol, NOW + sample - 60_000, "100")
+            current = observation(symbol, NOW + sample, "115")
             evaluation = RapidWindowEvaluation(
                 current,
                 reference,
@@ -359,10 +513,23 @@ class RapidR4LoadAndSoakTests(unittest.TestCase):
                 RapidDirection.UP,
                 RapidLevel.EXTREME,
             )
-            rows.append(reconcile_window(sample, evaluation))
+            oracle = IndependentEventTimeOracle()
+            self.assertIsNone(oracle.accept(reference))
+            oracle_result = oracle.accept(current)
+            assert oracle_result is not None
+            rows.append(
+                reconcile_window(
+                    sample,
+                    evaluation,
+                    oracle=oracle_result,
+                    capture_utc="2026-12-04T00:00:00+00:00",
+                )
+            )
         self.assertEqual(len(rows), 30)
         self.assertTrue(all(row.exact_match for row in rows))
-        self.assertTrue(all(row.reference_age_ms == 60_000 for row in rows))
+        self.assertTrue(
+            all(row.cutoff_event_time_ms == row.reference_event_time_ms for row in rows)
+        )
 
     def test_r4_production_gate_is_honest_no_go(self) -> None:
         evidence = repository_candidate_evidence()
