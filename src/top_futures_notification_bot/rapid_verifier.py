@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -23,8 +24,8 @@ from .rapid_detection import RapidPendingEvent
 
 
 class RapidVerificationSource(Protocol):
-    async def books(self) -> Any: ...
-    async def premiums(self) -> Any: ...
+    async def books(self, *, deadline: BatchDeadline) -> Any: ...
+    async def premiums(self, *, deadline: BatchDeadline) -> Any: ...
 
 
 class ProductionRapidVerificationSource:
@@ -41,20 +42,20 @@ class ProductionRapidVerificationSource:
         self._client = client
         self._deadline_seconds = deadline_seconds
 
-    async def books(self) -> Any:
+    async def books(self, *, deadline: BatchDeadline) -> Any:
         return await self._client.get_json(
             "/fapi/v1/ticker/bookTicker",
             documented_weight=5,
             params=None,
-            deadline=BatchDeadline.after(self._deadline_seconds),
+            deadline=deadline,
         )
 
-    async def premiums(self) -> Any:
+    async def premiums(self, *, deadline: BatchDeadline) -> Any:
         return await self._client.get_json(
             "/fapi/v1/premiumIndex",
             documented_weight=10,
             params=None,
-            deadline=BatchDeadline.after(self._deadline_seconds),
+            deadline=deadline,
         )
 
 
@@ -83,16 +84,24 @@ class RapidSnapshotCache:
         self._task: asyncio.Task[RapidMarketSnapshot] | None = None
         self._lock = asyncio.Lock()
 
-    async def get(self) -> RapidMarketSnapshot:
+    async def get(self, *, deadline: BatchDeadline) -> RapidMarketSnapshot:
         now = self._now_ms()
-        if self._cached is not None and now - self._cached.premiums_received_ms <= self._ttl_ms:
+        if (
+            self._cached is not None
+            and 0 <= now - self._cached.books_received_ms <= self._ttl_ms
+            and 0 <= now - self._cached.premiums_received_ms <= self._ttl_ms
+        ):
             return self._cached
         async with self._lock:
             if self._task is None:
-                self._task = asyncio.create_task(self._fetch(), name="rapid-market-snapshot")
+                self._task = asyncio.create_task(
+                    self._fetch(deadline), name="rapid-market-snapshot"
+                )
             task = self._task
         try:
-            snapshot = await asyncio.shield(task)
+            snapshot = await asyncio.wait_for(
+                asyncio.shield(task), timeout=deadline.remaining()
+            )
             self._cached = snapshot
             return snapshot
         finally:
@@ -100,12 +109,28 @@ class RapidSnapshotCache:
                 if self._task is task and task.done():
                     self._task = None
 
-    async def _fetch(self) -> RapidMarketSnapshot:
-        books = await self._source.books()
+    async def _fetch(self, deadline: BatchDeadline) -> RapidMarketSnapshot:
+        books = await self._source.books(deadline=deadline)
         books_received = self._now_ms()
-        premiums = await self._source.premiums()
+        premiums = await self._source.premiums(deadline=deadline)
         premiums_received = self._now_ms()
         return RapidMarketSnapshot(books, books_received, premiums, premiums_received)
+
+    async def shutdown(self, timeout_seconds: float = 5) -> None:
+        async with self._lock:
+            task = self._task
+            if task is not None and not task.done():
+                task.cancel()
+        if task is not None:
+            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(task, timeout=timeout_seconds)
+        async with self._lock:
+            if self._task is task and (task is None or task.done()):
+                self._task = None
+
+    def cancel_inflight(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,19 +183,26 @@ class RapidRestVerifier:
         self._current_generation = current_generation
 
     async def verify(
-        self, event: RapidPendingEvent, *, generation: int = 0
+        self,
+        event: RapidPendingEvent,
+        *,
+        generation: int = 0,
+        deadline: BatchDeadline | None = None,
     ) -> RapidVerificationResult:
         if not self._checkpoint(event, generation):
             return RapidVerificationResult(None, ReasonCode.RAPID_SYMBOL_OUT_OF_SCOPE)
         try:
-            async with asyncio.timeout(self._deadline_seconds):
-                snapshot = await self._snapshots.get()
+            if deadline is None:
+                deadline = BatchDeadline.after(self._deadline_seconds)
+            async with asyncio.timeout(deadline.remaining()):
+                snapshot = await self._snapshots.get(deadline=deadline)
                 if not self._checkpoint(event, generation):
                     return RapidVerificationResult(None, ReasonCode.RAPID_SYMBOL_OUT_OF_SCOPE)
+                evaluation_now_ms = self._now_ms()
                 books = parse_and_gate_books(
                     snapshot.books_payload,
                     universe=(event.symbol,),
-                    reference_time_ms=snapshot.books_received_ms,
+                    reference_time_ms=evaluation_now_ms,
                     maximum_age_ms=self._maximum_age_ms,
                     maximum_spread_bps=self._maximum_spread_bps,
                     minimum_top_book_notional=self._minimum_top_book_notional,
@@ -182,7 +214,7 @@ class RapidRestVerifier:
                 premiums = parse_and_gate_premiums(
                     snapshot.premiums_payload,
                     symbols=(event.symbol,),
-                    reference_time_ms=snapshot.premiums_received_ms,
+                    reference_time_ms=evaluation_now_ms,
                     maximum_age_ms=self._maximum_age_ms,
                 )
                 if event.symbol not in premiums.eligible:
@@ -202,15 +234,15 @@ class RapidRestVerifier:
                         None, ReasonCode.RAPID_LAST_MARK_DIVERGENCE
                     )
                 return RapidVerificationResult(
-                    RapidVerification(event, book, premium, deviation, self._now_ms()), None
+                    RapidVerification(event, book, premium, deviation, evaluation_now_ms), None
                 )
-        except TimeoutError:
+        except (TimeoutError, BatchDeadlineExceeded):
             return RapidVerificationResult(None, ReasonCode.RAPID_VERIFY_TIMEOUT)
         except IpBanned:
             return RapidVerificationResult(None, ReasonCode.RAPID_BANNED_418)
         except RateLimited:
             return RapidVerificationResult(None, ReasonCode.RAPID_RATE_LIMITED)
-        except (ContractError, BatchDeadlineExceeded, KeyError, ValueError):
+        except (ContractError, KeyError, ValueError):
             return RapidVerificationResult(None, ReasonCode.RAPID_SCHEMA_MISMATCH)
         except Exception:
             return RapidVerificationResult(None, ReasonCode.RAPID_SCHEMA_MISMATCH)
@@ -222,6 +254,12 @@ class RapidRestVerifier:
             and self._current_generation() == generation
             and 0 <= age <= self._maximum_event_age_ms
         )
+
+    async def shutdown(self, timeout_seconds: float = 5) -> None:
+        await self._snapshots.shutdown(timeout_seconds)
+
+    def cancel_inflight(self) -> None:
+        self._snapshots.cancel_inflight()
 
 
 def _book_reason(reason: ReasonCode) -> ReasonCode:

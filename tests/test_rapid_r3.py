@@ -21,6 +21,7 @@ from top_futures_notification_bot.rapid_event_parser import RapidPriceObservatio
 from top_futures_notification_bot.rapid_queue import RapidPendingQueue
 from top_futures_notification_bot.rapid_state import RapidStateStore
 from top_futures_notification_bot.rapid_verifier import RapidRestVerifier
+from top_futures_notification_bot.service import compose_service
 from top_futures_notification_bot.telegram import DeliveryResult
 
 NOW = 1_796_342_400_000
@@ -74,12 +75,12 @@ class FakeSource:
         self.book_calls = 0
         self.premium_calls = 0
 
-    async def books(self):
+    async def books(self, *, deadline):
         self.book_calls += 1
         await asyncio.sleep(0)
         return [book()]
 
-    async def premiums(self):
+    async def premiums(self, *, deadline):
         self.premium_calls += 1
         await asyncio.sleep(0)
         return [premium()]
@@ -99,6 +100,38 @@ class FakeSender:
 
 
 class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
+    async def test_r3_ver_freshness_uses_evaluation_time_exact_boundary(self) -> None:
+        clock = [NOW + 15_000]
+        source = FakeSource()
+        verifier = RapidRestVerifier(
+            source=source,
+            universe=lambda: frozenset({"BTCUSDT"}),
+            now_ms=lambda: clock[0],
+            maximum_event_age_ms=30_000,
+        )
+        self.assertIsNotNone((await verifier.verify(pending())).value)
+        clock[0] = NOW + 15_001
+        verifier = RapidRestVerifier(
+            source=FakeSource(),
+            universe=lambda: frozenset({"BTCUSDT"}),
+            now_ms=lambda: clock[0],
+            maximum_event_age_ms=30_000,
+        )
+        self.assertEqual(
+            (await verifier.verify(pending())).reason, ReasonCode.RAPID_STALE_BOOK
+        )
+        clock[0] = NOW - 1
+        verifier = RapidRestVerifier(
+            source=FakeSource(),
+            universe=lambda: frozenset({"BTCUSDT"}),
+            now_ms=lambda: clock[0],
+            maximum_event_age_ms=30_000,
+        )
+        self.assertEqual(
+            (await verifier.verify(pending(event_time_ms=NOW - 2))).reason,
+            ReasonCode.RAPID_STALE_BOOK,
+        )
+
     async def test_r3_ver_singleflight_four_events_one_b05_and_b06(self) -> None:
         source = FakeSource()
         verifier = RapidRestVerifier(
@@ -115,7 +148,7 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone((await verifier.verify(pending())).value)
         source = FakeSource()
-        source.books = lambda: _value([book(bid="100", ask="101")])
+        source.books = lambda **_kwargs: _value([book(bid="100", ask="101")])
         verifier = RapidRestVerifier(
             source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
         )
@@ -123,7 +156,7 @@ class RapidR3VerifierTests(unittest.IsolatedAsyncioTestCase):
             (await verifier.verify(pending())).reason, ReasonCode.RAPID_SPREAD_TOO_WIDE
         )
         source = FakeSource()
-        source.premiums = lambda: _value([premium(mark="117")])
+        source.premiums = lambda **_kwargs: _value([premium(mark="117")])
         verifier = RapidRestVerifier(
             source=source, universe=lambda: frozenset({"BTCUSDT"}), now_ms=lambda: NOW
         )
@@ -225,6 +258,17 @@ class RapidR3CoordinatorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RapidR3RendererTests(unittest.TestCase):
+    def test_r3_queue_release_preserves_lease_version_and_depth(self) -> None:
+        queue = RapidPendingQueue()
+        queue.offer(pending())
+        lease = queue.lease()
+        assert lease is not None
+        self.assertTrue(queue.release(lease))
+        self.assertEqual(queue.depth, 1)
+        again = queue.lease()
+        assert again is not None
+        self.assertEqual((again.key, again.version), (lease.key, lease.version))
+
     def test_r3_cfg_defaults_and_invalid_limits_fail_closed(self) -> None:
         settings = Settings.from_env({})
         self.assertFalse(settings.rapid_move_enabled)
@@ -237,6 +281,11 @@ class RapidR3RendererTests(unittest.TestCase):
         ):
             with self.assertRaises(ConfigurationError):
                 Settings.from_env({key: "0"})
+
+    def test_r3_iso_disabled_composition_creates_no_rapid_runtime(self) -> None:
+        service = compose_service(Settings())
+        self.assertIsNone(service.rapid_ws)
+        self.assertIsNone(service.rapid_coordinator)
 
     def test_rm_g06_neutral_required_fields_and_no_slow_data(self) -> None:
         async def verify():

@@ -108,6 +108,15 @@ class RapidPendingQueue:
             self._versions.pop(lease.key, None)
         return True
 
+    def release(self, lease: RapidLease) -> bool:
+        """Return an unchanged lease to pending without changing its version or depth."""
+        leased = self._leased.get(lease.key)
+        if leased is None or leased[0] != lease.version or lease.key in self._pending:
+            return False
+        del self._leased[lease.key]
+        self._pending[lease.key] = leased
+        return True
+
     def peak_magnitude(self, key: RapidQueueKey) -> Decimal | None:
         entry = self._pending.get(key) or self._leased.get(key)
         return entry[1].max_abs_return if entry is not None else None

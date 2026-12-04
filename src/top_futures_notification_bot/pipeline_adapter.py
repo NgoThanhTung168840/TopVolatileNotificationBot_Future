@@ -197,10 +197,12 @@ class ProductionPipelineSources:
         settings: Settings,
         now_ms: Callable[[], int],
         max_clock_skew_ms: int = 5_000,
+        on_universe: Callable[[frozenset[str]], None] = lambda _symbols: None,
     ) -> None:
         self._client, self._governor, self._cache = client, governor, exchange_cache
         self._settings, self._now_ms = settings, now_ms
         self._max_clock_skew_ms = max_clock_skew_ms
+        self._on_universe = on_universe
         self._klines = KlineCollector(
             client=client,
             concurrency=settings.http_concurrency,
@@ -225,6 +227,7 @@ class ProductionPipelineSources:
             return parse_exchange_info(payload)
 
         exchange = await self._cache.get(load_exchange)
+        self._on_universe(frozenset(exchange.symbols))
         await self._governor.update_limit(exchange.request_weight_limit)
         ticker_payload = await self._client.get_json(
             "/fapi/v1/ticker/24hr", documented_weight=40, params=None, deadline=deadline
