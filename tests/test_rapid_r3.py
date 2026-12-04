@@ -347,6 +347,30 @@ class RapidR3CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await coordinator.process_one(), ReasonCode.RAPID_TELEGRAM_FAILED)
         self.assertEqual(state.snapshot().version, 0)
 
+    async def test_r3_e2e_send_reset_rearm_and_send_again(self) -> None:
+        coordinator, state, sender = await self.make_coordinator()
+        self.assertIsNone(await coordinator.process_one())
+        self.assertEqual(sender.calls, 1)
+        self.assertTrue(
+            apply_reset_observation(
+                state,
+                symbol="BTCUSDT",
+                observed_abs_return=Decimal("6.9"),
+                now_ms=NOW + 1,
+            )
+        )
+        self.assertTrue(
+            apply_reset_observation(
+                state,
+                symbol="BTCUSDT",
+                observed_abs_return=Decimal("6.9"),
+                now_ms=NOW + 300_000,
+            )
+        )
+        coordinator.queue.offer(pending())
+        self.assertIsNone(await coordinator.process_one())
+        self.assertEqual(sender.calls, 2)
+
     async def test_rm_g08_dry_run_has_no_send_or_committed_state(self) -> None:
         coordinator, state, sender = await self.make_coordinator(dry_run=True)
         self.assertIsNone(await coordinator.process_one())
