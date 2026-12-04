@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from top_futures_notification_bot.config import ConfigurationError, Settings
+from top_futures_notification_bot.telegram import DeliveryResult
+from top_futures_notification_bot.trend_alerting import commit_trend_delivery
 from top_futures_notification_bot.trend_features import TrendDirection
 from top_futures_notification_bot.trend_queue import TrendCandidate, TrendPendingQueue
 from top_futures_notification_bot.trend_state import (
@@ -84,6 +89,36 @@ def test_cas_rejects_stale_commit_and_marks_delivery_once() -> None:
     assert not store.mark_alert_sent("ABCUSDT", 1, 1)
 
 
+@pytest.mark.parametrize(
+    "result",
+    [
+        DeliveryResult(False, 0, 1, 1, False, "HTTP_500"),
+        DeliveryResult(False, 0, 1, 1, True, "TIMEOUT"),
+    ],
+)
+def test_confirmation_failure_or_ambiguous_does_not_commit(result: DeliveryResult) -> None:
+    store = TrendStateStore()
+    expected = store.get("ABCUSDT", 1)
+    projected = replace(
+        expected, phase=TrendPhase.CONFIRMED_UP, direction=TrendDirection.UP, version=1
+    )
+    assert not commit_trend_delivery(result, state=store, expected=expected, projected=projected)
+    assert store.get("ABCUSDT", 1) == expected
+
+
+def test_confirmation_success_commits_state_and_delivery() -> None:
+    store = TrendStateStore()
+    expected = store.get("ABCUSDT", 1)
+    projected = replace(
+        expected, phase=TrendPhase.CONFIRMED_UP, direction=TrendDirection.UP, version=1
+    )
+    assert commit_trend_delivery(
+        DeliveryResult(True, 1, 1), state=store, expected=expected, projected=projected
+    )
+    state = store.get("ABCUSDT", 1)
+    assert state.phase is TrendPhase.CONFIRMED_UP and state.alert_sent
+
+
 def test_queue_coalesces_and_stale_lease_cannot_complete() -> None:
     queue = TrendPendingQueue(2)
     assert queue.put(candidate("AAAUSDT", 70, 1))
@@ -105,19 +140,61 @@ def test_queue_bounded_priority_and_generation_invalidation() -> None:
     assert len(queue) == 0
 
 
-def test_trend_config_defaults_off_and_production_requires_artifact() -> None:
+def _write_policy(path: Path, decision: str = "GO") -> str:
+    path.write_text(
+        json.dumps(
+            {
+                "production_decision": decision,
+                "lifecycle": {
+                    "score_threshold": 70,
+                    "acceleration_threshold": 90,
+                    "weakening_threshold": 50,
+                    "confirmation_evaluations": 3,
+                    "acceleration_evaluations": 2,
+                    "weakening_evaluations": 2,
+                    "ending_evaluations": 4,
+                    "rearm_evaluations": 2,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_trend_config_defaults_off_and_production_requires_artifact(tmp_path: Path) -> None:
     settings = Settings.from_env({})
     assert not settings.trend_alert_enabled and not settings.trend_shadow_enabled
     with pytest.raises(ConfigurationError, match="frozen T2"):
         Settings.from_env({"TREND_ALERT_ENABLED": "true"})
+    artifact = tmp_path / "policy.json"
+    digest = _write_policy(artifact)
     enabled = Settings.from_env(
         {
             "TREND_ALERT_ENABLED": "true",
-            "TREND_CALIBRATION_ARTIFACT_PATH": "policy.json",
-            "TREND_CALIBRATION_ARTIFACT_SHA256": HASH,
+            "TREND_CALIBRATION_ARTIFACT_PATH": str(artifact),
+            "TREND_CALIBRATION_ARTIFACT_SHA256": digest,
         }
     )
     assert enabled.trend_alert_enabled
+    with pytest.raises(ConfigurationError, match="hash mismatch"):
+        Settings.from_env(
+            {
+                "TREND_ALERT_ENABLED": "true",
+                "TREND_CALIBRATION_ARTIFACT_PATH": str(artifact),
+                "TREND_CALIBRATION_ARTIFACT_SHA256": "b" * 64,
+            }
+        )
+    no_go = tmp_path / "no-go.json"
+    no_go_digest = _write_policy(no_go, "NO_GO")
+    with pytest.raises(ConfigurationError, match="not production-approved"):
+        Settings.from_env(
+            {
+                "TREND_ALERT_ENABLED": "true",
+                "TREND_CALIBRATION_ARTIFACT_PATH": str(no_go),
+                "TREND_CALIBRATION_ARTIFACT_SHA256": no_go_digest,
+            }
+        )
 
 
 @pytest.mark.parametrize("direction", [TrendDirection.UP, TrendDirection.DOWN])

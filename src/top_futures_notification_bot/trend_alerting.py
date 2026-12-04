@@ -5,12 +5,13 @@ from __future__ import annotations
 import html
 import math
 from datetime import UTC, datetime
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from .binance_http import BatchDeadline
 from .telegram import DeliveryResult, TelegramSender
 from .trend_features import TrendDirection
-from .trend_state import TrendStateStore
+from .trend_state import TrendLifecycleState, TrendStateStore
 from .trend_verifier import TrendVerification
 
 FORBIDDEN_TERMS = ("LONG", "SHORT", "BUY", "SELL")
@@ -43,8 +44,11 @@ def render_trend_alert(
         f"{windows[10].net_log_return * 100:+.2f}% / {windows[15].net_log_return * 100:+.2f}%\n"
         f"Slope strength: {windows[5].slope_strength:.2f} · Efficiency: "
         f"{float(windows[5].directional_efficiency):.2f}\n"
+        f"Progressive close: {float(windows[5].progressive_close_ratio):.2f} · "
+        f"RVOL/Activity: {_optional(windows[5].rvol)} / "
+        f"{_optional(windows[5].activity_ratio)}\n"
         f"Last/Mark: {item.execution.last_price:.8g} / {item.execution.mark_price:.8g} · "
-        f"Spread: {item.execution.spread_bps:.2f} bps\n"
+        f"Spread: {item.execution.spread_bps:.2f} bps · Age: {item.execution.age_ms} ms\n"
         f"ICT: {local:%Y-%m-%d %H:%M:%S} · UTC: {instant:%Y-%m-%d %H:%M:%S}\n"
         f'<a href="{url}">Binance Futures</a>\n'
         "Thông tin quan sát thị trường, không phải khuyến nghị giao dịch."
@@ -57,17 +61,30 @@ def render_trend_alert(
     return (text,)
 
 
+def _optional(value: Decimal | None) -> str:
+    return "N/A" if value is None else f"{float(value):.2f}"
+
+
 async def deliver_trend_alert(
     *,
     sender: TelegramSender,
     parts: tuple[str, ...],
     state: TrendStateStore,
-    symbol: str,
-    generation: int,
-    expected_version: int,
+    expected: TrendLifecycleState,
+    projected: TrendLifecycleState,
     deadline: BatchDeadline,
 ) -> DeliveryResult:
     result = await sender.send(parts, deadline=deadline)
-    if result.success:
-        state.mark_alert_sent(symbol, generation, expected_version)
+    commit_trend_delivery(result, state=state, expected=expected, projected=projected)
     return result
+
+
+def commit_trend_delivery(
+    result: DeliveryResult,
+    *,
+    state: TrendStateStore,
+    expected: TrendLifecycleState,
+    projected: TrendLifecycleState,
+) -> bool:
+    """Pure transactional boundary used after send; ambiguous failures never commit."""
+    return result.success and state.commit_delivered_confirmation(expected, projected)

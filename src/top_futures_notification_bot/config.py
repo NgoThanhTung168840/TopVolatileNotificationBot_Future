@@ -364,6 +364,12 @@ class Settings:
                 raise ConfigurationError(
                     "TREND_CALIBRATION_ARTIFACT_SHA256 must be a SHA-256 hex digest"
                 )
+            from .trend_policy import load_approved_trend_policy
+
+            try:
+                load_approved_trend_policy(self.trend_calibration_artifact_path, digest)
+            except ValueError as exc:
+                raise ConfigurationError(str(exc)) from exc
 
         nonnegative_decimals = {
             "MIN_24H_QUOTE_VOLUME": self.min_24h_quote_volume,

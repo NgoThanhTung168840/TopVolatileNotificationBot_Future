@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -39,6 +40,8 @@ class TrendIpBanned(RuntimeError):
 class TrendExecutionEvidence:
     last_price: float
     mark_price: float
+    bid_price: float
+    ask_price: float
     spread_bps: float
     top_book_notional: float
     age_ms: int
@@ -91,6 +94,8 @@ class TrendRestVerifier:
 
     async def verify(self, candidate: TrendCandidate) -> TrendVerificationResult:
         try:
+            if not candidate.confirmation_ready:
+                return TrendVerificationResult(None, TrendVerifyReason.SCORE_DRIFT)
             if candidate.policy_hash != self._policy_hash:
                 return TrendVerificationResult(None, TrendVerifyReason.POLICY_MISMATCH)
             if candidate.generation != self._generation():
@@ -105,6 +110,8 @@ class TrendRestVerifier:
             )
             if len(candles) != 75:
                 return TrendVerificationResult(None, TrendVerifyReason.CANDLE_CONTRACT)
+            if candles[-1].close_time_ms != candidate.evaluation_time_ms:
+                return TrendVerificationResult(None, TrendVerifyReason.CANDLE_CONTRACT)
             tick = self._tick_size(candidate.symbol)
             if not isinstance(tick, Decimal):
                 return TrendVerificationResult(None, TrendVerifyReason.SCHEMA_MISMATCH)
@@ -112,17 +119,31 @@ class TrendRestVerifier:
                 candles, evaluation_time_ms=candidate.evaluation_time_ms, tick_size=tick
             )
             execution: TrendExecutionEvidence = await self._execution(candidate.symbol)
+            execution_values = (
+                execution.last_price,
+                execution.mark_price,
+                execution.bid_price,
+                execution.ask_price,
+                execution.spread_bps,
+                execution.top_book_notional,
+            )
             if (
-                execution.age_ms < 0
+                any(not math.isfinite(value) or value < 0 for value in execution_values)
+                or execution.age_ms < 0
                 or execution.age_ms > self._max_execution_age
+                or execution.last_price <= 0
                 or execution.spread_bps > self._max_spread
                 or execution.top_book_notional < self._min_notional
                 or execution.mark_price <= 0
+                or execution.bid_price <= 0
+                or execution.ask_price < execution.bid_price
                 or abs(execution.last_price - execution.mark_price) / execution.mark_price * 10_000
                 > self._max_last_mark
             ):
                 return TrendVerificationResult(None, TrendVerifyReason.EXECUTION_GATE)
             scored = self._score(features, execution)
+            if not math.isfinite(scored.score) or not 0 <= scored.score <= 100:
+                return TrendVerificationResult(None, TrendVerifyReason.SCHEMA_MISMATCH)
             if scored.vetoes:
                 return TrendVerificationResult(None, TrendVerifyReason.EXECUTION_GATE)
             if scored.direction is not candidate.direction:
