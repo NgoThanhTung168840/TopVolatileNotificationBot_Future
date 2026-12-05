@@ -13,8 +13,10 @@ from top_futures_notification_bot.trend_dataset_collector import (
     CollectorPlan,
     T2DatasetWriter,
     build_execution_rows,
+    build_historical_cycles,
     floor_closed_minute,
     parse_closed_klines,
+    parse_historical_klines,
     select_top_symbols,
 )
 
@@ -75,7 +77,7 @@ def test_plan_and_minute_contracts_are_strict() -> None:
     with pytest.raises(ValueError):
         CollectorPlan(symbol_count=19)
     with pytest.raises(ValueError):
-        CollectorPlan(duration_seconds=21_601)
+        CollectorPlan(duration_seconds=7 * 24 * 60 * 60 + 1)
     with pytest.raises(ValueError):
         CollectorPlan(interval_seconds=59)
     with pytest.raises(ValueError):
@@ -109,6 +111,20 @@ def test_closed_kline_parser_requires_exact_causal_contiguous_window() -> None:
     bad[20][6] = cast(int, bad[20][6]) + 60_000
     with pytest.raises(ContractError, match="duplicate or non-contiguous"):
         parse_closed_klines(bad, symbol="BTCUSDT", evaluation_time_ms=evaluation)
+
+
+def test_historical_parser_and_replay_are_causal() -> None:
+    evaluation = 6_000_000
+    parsed = parse_historical_klines(klines(evaluation), symbol="BTCUSDT")
+    candles = {f"S{index:02d}USDT": parsed for index in range(20)}
+    symbols = tuple(candles)
+    cycles = build_historical_cycles(symbols=symbols, candles=candles)
+    assert len(cycles) == 1
+    assert cycles[0].evaluation_time_ms == evaluation
+    assert len(cycles[0].candle_rows) == 20 * 75
+    assert len(cycles[0].execution_rows) == 20
+    assert cycles[0].execution_rows[0]["execution_source"] == "CANDLE_5M_QUOTE_VOLUME_PROXY"
+    assert cycles[0].execution_rows[0]["candle_cutoff_time_ms"] == evaluation
 
 
 def test_execution_rows_capture_causal_execution_fields_and_rejections() -> None:

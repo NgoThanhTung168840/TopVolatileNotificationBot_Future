@@ -74,7 +74,8 @@ def prepare_dataset(run_directory: Path) -> PreparationResult:
     cutoffs = sorted(
         {strict_int(row.get("candle_cutoff_time_ms"), "candle cutoff") for row in execution_rows}
     )
-    split_by_cutoff = temporal_splits(cutoffs)
+    historical = manifest.get("acquisition_mode") == "HISTORICAL_REST_REPLAY"
+    split_by_cutoff = temporal_splits(cutoffs, purge_cycles=90 if historical else 0)
     candles_by_symbol: dict[str, list[TrendCandle]] = defaultdict(list)
     price_strings: dict[str, list[str]] = defaultdict(list)
     for row in candle_rows:
@@ -83,16 +84,30 @@ def prepare_dataset(run_directory: Path) -> PreparationResult:
         candles_by_symbol[symbol].append(_trend_candle(row))
     for rows in candles_by_symbol.values():
         rows.sort(key=lambda item: item.open_time_ms)
+    candle_index_by_symbol = {
+        symbol: {candle.close_time_ms: index for index, candle in enumerate(rows)}
+        for symbol, rows in candles_by_symbol.items()
+    }
+    tick_size_by_symbol = {
+        symbol: observed_decimal_quantum(values) for symbol, values in price_strings.items()
+    }
 
     snapshots: list[PreparedSnapshot] = []
     bucket_evidence: list[BucketEvidence] = []
     for row in execution_rows:
         symbol = strict_string(row.get("symbol"), "execution symbol")
         cutoff = strict_int(row.get("candle_cutoff_time_ms"), "candle cutoff")
+        if cutoff not in split_by_cutoff:
+            continue
+        if historical and (cutoff - cutoffs[0]) // 60_000 % 5:
+            continue
         evaluation = strict_int(row.get("evaluation_time_ms"), "evaluation time")
         split = split_by_cutoff[cutoff]
-        eligible = [item for item in candles_by_symbol[symbol] if item.close_time_ms < cutoff]
-        tick_size = observed_decimal_quantum(price_strings[symbol])
+        final_index = candle_index_by_symbol[symbol].get(cutoff - 1)
+        if final_index is None:
+            raise ValueError("execution cutoff has no matching closed candle")
+        eligible = candles_by_symbol[symbol][max(0, final_index - 74) : final_index + 1]
+        tick_size = tick_size_by_symbol[symbol]
         features = evaluate_trend_features(
             eligible, evaluation_time_ms=evaluation, tick_size=tick_size
         )
@@ -179,8 +194,12 @@ def validate_capture(
                 reasons.append(f"HASH_MISMATCH:{name}")
     symbols_raw = manifest.get("symbols")
     symbols = tuple(symbols_raw) if isinstance(symbols_raw, list) else ()
-    if len(symbols) != 20 or len(set(symbols)) != 20:
-        reasons.append("SYMBOL_COVERAGE_NOT_20")
+    plan = manifest.get("plan")
+    planned_symbols = 20
+    if isinstance(plan, Mapping):
+        planned_symbols = strict_int(plan.get("symbol_count"), "plan symbol count")
+    if len(symbols) != planned_symbols or len(set(symbols)) != planned_symbols:
+        reasons.append("SYMBOL_COVERAGE_MISMATCH")
     counts = manifest.get("counts")
     if not isinstance(counts, Mapping):
         reasons.append("MANIFEST_COUNTS_INVALID")
@@ -189,16 +208,24 @@ def validate_capture(
         expected_cycles = strict_int(counts.get("cycles"), "manifest cycles")
         expected_execution = strict_int(counts.get("execution"), "manifest execution")
         rejections = strict_int(counts.get("rejections"), "manifest rejections")
-    if expected_cycles != 360:
-        reasons.append("CYCLE_COUNT_NOT_360")
-    if expected_execution != len(execution) or len(execution) != 20 * 360:
+    planned_cycles = 360
+    if isinstance(plan, Mapping):
+        duration = strict_int(plan.get("duration_seconds"), "plan duration")
+        interval = strict_int(plan.get("interval_seconds"), "plan interval")
+        if duration % interval:
+            reasons.append("PLAN_DURATION_NOT_DIVISIBLE")
+        else:
+            planned_cycles = duration // interval
+    if expected_cycles != planned_cycles:
+        reasons.append("CYCLE_COUNT_MISMATCH")
+    if expected_execution != len(execution) or len(execution) != len(symbols) * planned_cycles:
         reasons.append("EXECUTION_COUNT_INVALID")
     if rejections != 0:
         reasons.append("REJECTIONS_PRESENT")
     cutoffs = sorted(
         {strict_int(row.get("candle_cutoff_time_ms"), "candle cutoff") for row in execution}
     )
-    if len(cutoffs) != 360 or any(b - a != 60_000 for a, b in pairwise(cutoffs)):
+    if len(cutoffs) != planned_cycles or any(b - a != 60_000 for a, b in pairwise(cutoffs)):
         reasons.append("CANDLE_CUTOFF_NOT_CONTIGUOUS")
     per_symbol: dict[str, int] = defaultdict(int)
     identities: set[tuple[str, int]] = set()
@@ -211,7 +238,9 @@ def validate_capture(
             break
         identities.add(identity)
         per_symbol[symbol] += 1
-    if set(per_symbol) != set(symbols) or any(value != 360 for value in per_symbol.values()):
+    if set(per_symbol) != set(symbols) or any(
+        value != planned_cycles for value in per_symbol.values()
+    ):
         reasons.append("PER_SYMBOL_EXECUTION_COVERAGE_INVALID")
     candle_opens: dict[str, list[int]] = defaultdict(list)
     candle_identities: set[tuple[str, int]] = set()
@@ -228,7 +257,9 @@ def validate_capture(
         reasons.append("CANDLE_SYMBOL_COVERAGE_INVALID")
     for opens in candle_opens.values():
         ordered = sorted(opens)
-        if len(ordered) != 434 or any(b - a != 60_000 for a, b in pairwise(ordered)):
+        if len(ordered) != planned_cycles + 74 or any(
+            b - a != 60_000 for a, b in pairwise(ordered)
+        ):
             reasons.append("PER_SYMBOL_CANDLE_COVERAGE_INVALID")
             break
     return DatasetValidation(
@@ -244,20 +275,30 @@ def validate_capture(
     )
 
 
-def temporal_splits(cutoffs: Sequence[int]) -> Mapping[int, DatasetSplit]:
-    if len(cutoffs) != 360 or len(set(cutoffs)) != len(cutoffs):
-        raise ValueError("temporal split requires 360 unique cycles")
+def temporal_splits(
+    cutoffs: Sequence[int], *, purge_cycles: int = 0
+) -> Mapping[int, DatasetSplit]:
+    if len(cutoffs) < 360 or len(set(cutoffs)) != len(cutoffs):
+        raise ValueError("temporal split requires at least 360 unique cycles")
+    if purge_cycles < 0 or len(cutoffs) <= purge_cycles * 2:
+        raise ValueError("invalid temporal purge")
     ordered = sorted(cutoffs)
-    return {
-        cutoff: (
-            DatasetSplit.CALIBRATION
-            if index < 216
-            else DatasetSplit.VALIDATION
-            if index < 288
-            else DatasetSplit.HOLDOUT
-        )
-        for index, cutoff in enumerate(ordered)
-    }
+    usable = len(ordered) - purge_cycles * 2
+    calibration_count = int(usable * 0.60)
+    validation_count = int(usable * 0.20)
+    first_gap = calibration_count
+    validation_start = first_gap + purge_cycles
+    second_gap = validation_start + validation_count
+    holdout_start = second_gap + purge_cycles
+    result: dict[int, DatasetSplit] = {}
+    for index, cutoff in enumerate(ordered):
+        if index < first_gap:
+            result[cutoff] = DatasetSplit.CALIBRATION
+        elif validation_start <= index < second_gap:
+            result[cutoff] = DatasetSplit.VALIDATION
+        elif index >= holdout_start:
+            result[cutoff] = DatasetSplit.HOLDOUT
+    return result
 
 
 def write_preparation_artifacts(result: PreparationResult, output: Path) -> Path:

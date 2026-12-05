@@ -30,6 +30,20 @@ def test_temporal_split_is_strict_60_20_20_and_causal() -> None:
         temporal_splits(cutoffs[:-1])
 
 
+def test_historical_split_applies_ninety_minute_purges() -> None:
+    cutoffs = [1_000_000 + index * 60_000 for index in range(1_000)]
+    splits = temporal_splits(cutoffs, purge_cycles=90)
+    assert len(splits) == 820
+    ordered = sorted(splits)
+    calibration_end = max(key for key, value in splits.items() if value is DatasetSplit.CALIBRATION)
+    validation_start = min(key for key, value in splits.items() if value is DatasetSplit.VALIDATION)
+    validation_end = max(key for key, value in splits.items() if value is DatasetSplit.VALIDATION)
+    holdout_start = min(key for key, value in splits.items() if value is DatasetSplit.HOLDOUT)
+    assert validation_start - calibration_end == 91 * 60_000
+    assert holdout_start - validation_end == 91 * 60_000
+    assert ordered == sorted(ordered)
+
+
 def test_observed_decimal_quantum_is_deterministic_and_strict() -> None:
     assert str(observed_decimal_quantum(["1.20", "1.234", "5"])) == "0.001"
     with pytest.raises(ValueError):

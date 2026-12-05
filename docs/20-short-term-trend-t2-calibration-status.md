@@ -65,3 +65,20 @@ có 72 phút; vì vậy không thể tạo 120 interval không overlap. Packet 6
 tại và vẫn có thể không đạt minimum per-class sau khi reviewer gán nhãn; trường hợp đó T2 giữ
 `NO_GO`.
 
+## T2.4 — Historical REST backfill
+
+Ngày 2026-12-06, calibration acquisition chuyển sang historical public REST + causal replay để
+không phải chờ wall-clock. Run integration `.t2-data/t2-historical-1d-20261205T170000Z` hoàn
+tất trong vài giây với 1.440 cycle, 20 symbol, 30.280 candle, 28.800 raw evaluation, không
+rejection và validation `valid=true`.
+
+Historical split áp dụng hai purge gap 90 phút. Mining snapshot được materialize mỗi 5 phút nhưng
+mỗi sample vẫn chứa 75 nến 1m causal. Deficit packet tạo được 60 sample với quota 21 UP candidate,
+15 DOWN candidate, 24 spike/chop candidate và 0 neutral. Đây mới là mining evidence; chưa phải
+reviewed label và không thay đổi trạng thái threshold `BLOCKED`.
+
+Historical kline không có book/mark/funding snapshot. Liquidity dùng proxy tổng quote volume 5
+phút và được đánh dấu rõ trong row/manifest; các field execution proxy không được dùng để tuyên bố
+execution quality hoặc production readiness. Live smoke 15–30 phút và T5 shadow 6 giờ vẫn là các
+gate vận hành riêng.
+

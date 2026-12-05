@@ -27,6 +27,7 @@ from .universe import parse_exchange_info
 MINUTE_MS = 60_000
 WARMUP_CANDLES = 75
 DEFAULT_DURATION_SECONDS = 6 * 60 * 60
+MAX_BACKFILL_SECONDS = 7 * 24 * 60 * 60
 DEFAULT_SYMBOL_COUNT = 20
 _SUPPORTED_SYMBOL = re.compile(r"^[A-Z0-9_]{2,40}$")
 
@@ -53,8 +54,8 @@ class CollectorPlan:
             raise ValueError("collector plan values must be positive integers")
         if self.symbol_count < 20:
             raise ValueError("T2.1 requires at least 20 symbols")
-        if self.duration_seconds > DEFAULT_DURATION_SECONDS:
-            raise ValueError("T2.1 duration cannot exceed six hours")
+        if self.duration_seconds > MAX_BACKFILL_SECONDS:
+            raise ValueError("T2 dataset duration cannot exceed seven days")
         if self.interval_seconds < 60:
             raise ValueError("collection interval cannot be shorter than one minute")
 
@@ -229,8 +230,16 @@ def build_execution_rows(
 
 class T2DatasetWriter:
     def __init__(
-        self, root: Path, *, started_at_ms: int, symbols: Sequence[str], plan: CollectorPlan
+        self,
+        root: Path,
+        *,
+        started_at_ms: int,
+        symbols: Sequence[str],
+        plan: CollectorPlan,
+        acquisition_mode: str = "LIVE_REST",
     ) -> None:
+        if acquisition_mode not in {"LIVE_REST", "HISTORICAL_REST_REPLAY"}:
+            raise ValueError("unsupported acquisition mode")
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=False)
         self._candles_path = self.root / "candles.jsonl"
@@ -243,6 +252,7 @@ class T2DatasetWriter:
         self._started = started_at_ms
         self._symbols = tuple(symbols)
         self._plan = plan
+        self._acquisition_mode = acquisition_mode
         self._cycles = self._execution_rows = self._candle_rows = self._rejections = 0
         self._closed = False
 
@@ -285,6 +295,7 @@ class T2DatasetWriter:
         manifest = {
             "schema_version": "t2.1-manifest-v1",
             "status": status,
+            "acquisition_mode": self._acquisition_mode,
             "started_at_ms": self._started,
             "ended_at_ms": ended_at_ms,
             "duration_seconds_observed": max(0, (ended_at_ms - self._started) // 1000),
@@ -410,6 +421,158 @@ class T2ExecutionCollector:
 def default_run_directory(base: Path, *, now: datetime | None = None) -> Path:
     timestamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
     return base / f"t2-6h-{timestamp}"
+
+
+def historical_run_directory(base: Path, *, end_time_ms: int, days: int) -> Path:
+    timestamp = datetime.fromtimestamp(end_time_ms / 1000, UTC).strftime("%Y%m%dT%H%M%SZ")
+    return base / f"t2-historical-{days}d-{timestamp}"
+
+
+def parse_historical_klines(payload: Any, *, symbol: str) -> tuple[dict[str, Any], ...]:
+    if not isinstance(payload, list) or not payload:
+        raise ContractError("historical kline response must be a non-empty array")
+    rows: list[dict[str, Any]] = []
+    for raw in payload:
+        if not isinstance(raw, list) or len(raw) != 12:
+            raise ContractError("kline must contain exactly 12 fields")
+        open_time = _strict_int(raw[0], "openTime")
+        close_time = _strict_int(raw[6], "closeTime")
+        trade_count = _strict_int(raw[8], "tradeCount")
+        open_price = _decimal(raw[1], "open")
+        high = _decimal(raw[2], "high")
+        low = _decimal(raw[3], "low")
+        close = _decimal(raw[4], "close")
+        quote_volume = _decimal(raw[7], "quoteVolume", allow_zero=True)
+        if open_time % MINUTE_MS or close_time != open_time + MINUTE_MS - 1:
+            raise ContractError("kline is not one-minute aligned")
+        if trade_count < 0 or low > min(open_price, close) or high < max(open_price, close):
+            raise ContractError("historical kline fields are inconsistent")
+        rows.append(
+            {
+                "schema_version": "t2.1-candle-v1",
+                "symbol": symbol,
+                "open_time_ms": open_time,
+                "close_time_ms": close_time,
+                "open": str(open_price),
+                "high": str(high),
+                "low": str(low),
+                "close": str(close),
+                "quote_volume": str(quote_volume),
+                "trade_count": trade_count,
+            }
+        )
+    opens = [int(row["open_time_ms"]) for row in rows]
+    if len(opens) != len(set(opens)) or any(
+        current - previous != MINUTE_MS for previous, current in pairwise(opens)
+    ):
+        raise ContractError("historical kline series is duplicate or non-contiguous")
+    return tuple(rows)
+
+
+def build_historical_cycles(
+    *, symbols: Sequence[str], candles: Mapping[str, Sequence[Mapping[str, Any]]]
+) -> tuple[CollectionCycle, ...]:
+    if not symbols:
+        raise ValueError("historical symbols are required")
+    expected = len(candles[symbols[0]])
+    if expected < WARMUP_CANDLES:
+        raise ContractError("historical replay requires at least 75 candles")
+    if any(len(candles[symbol]) != expected for symbol in symbols):
+        raise ContractError("historical symbol candle coverage differs")
+    cycles: list[CollectionCycle] = []
+    for index in range(WARMUP_CANDLES - 1, expected):
+        cutoff = int(candles[symbols[0]][index]["close_time_ms"]) + 1
+        execution: list[Mapping[str, Any]] = []
+        for symbol in symbols:
+            row = candles[symbol][index]
+            if int(row["close_time_ms"]) + 1 != cutoff:
+                raise ContractError("historical symbols are not time-aligned")
+            recent = candles[symbol][max(0, index - 4) : index + 1]
+            liquidity_proxy = sum(Decimal(str(item["quote_volume"])) for item in recent)
+            execution.append(
+                {
+                    "schema_version": "t2.1-historical-execution-v1",
+                    "execution_source": "CANDLE_5M_QUOTE_VOLUME_PROXY",
+                    "symbol": symbol,
+                    "evaluation_time_ms": cutoff,
+                    "candle_cutoff_time_ms": cutoff,
+                    "final_open_time_ms": row["open_time_ms"],
+                    "final_close_time_ms": row["close_time_ms"],
+                    "last_price": row["close"],
+                    "mark_price": row["close"],
+                    "index_price": row["close"],
+                    "bid_price": row["close"],
+                    "bid_qty": "0",
+                    "ask_price": row["close"],
+                    "ask_qty": "0",
+                    "spread_bps": "0",
+                    "top_book_notional": str(liquidity_proxy),
+                    "last_mark_bps": "0",
+                    "funding_rate": "0",
+                    "basis_percent": "0",
+                    "book_time_ms": cutoff,
+                    "premium_time_ms": cutoff,
+                    "book_age_ms": 0,
+                    "premium_age_ms": 0,
+                }
+            )
+        candle_rows = (
+            tuple(row for symbol in symbols for row in candles[symbol]) if not cycles else ()
+        )
+        cycles.append(CollectionCycle(cutoff, candle_rows, tuple(execution), {}))
+    return tuple(cycles)
+
+
+async def fetch_historical_candles(
+    *,
+    client: BinanceHttpClient,
+    symbols: Sequence[str],
+    first_open_time_ms: int,
+    end_time_ms: int,
+    concurrency: int = 4,
+) -> Mapping[str, tuple[dict[str, Any], ...]]:
+    if first_open_time_ms % MINUTE_MS or end_time_ms % MINUTE_MS:
+        raise ValueError("historical boundaries must be minute-aligned")
+    if end_time_ms <= first_open_time_ms or concurrency <= 0:
+        raise ValueError("historical range and concurrency must be positive")
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def one(symbol: str) -> tuple[str, tuple[dict[str, Any], ...]]:
+        rows: list[dict[str, Any]] = []
+        cursor = first_open_time_ms
+        while cursor < end_time_ms:
+            async with semaphore:
+                payload = await client.get_json(
+                    "/fapi/v1/klines",
+                    documented_weight=2,
+                    params={
+                        "symbol": symbol,
+                        "interval": "1m",
+                        "startTime": cursor,
+                        "endTime": end_time_ms - 1,
+                        "limit": 499,
+                    },
+                    deadline=BatchDeadline.after(30),
+                )
+            page = parse_historical_klines(payload, symbol=symbol)
+            if int(page[0]["open_time_ms"]) != cursor:
+                raise ContractError(f"{symbol} historical page starts after requested cursor")
+            rows.extend(page)
+            cursor = int(page[-1]["open_time_ms"]) + MINUTE_MS
+        expected = (end_time_ms - first_open_time_ms) // MINUTE_MS
+        if len(rows) != expected or int(rows[-1]["close_time_ms"]) + 1 != end_time_ms:
+            raise ContractError(f"{symbol} historical coverage is incomplete")
+        return symbol, tuple(rows)
+
+    tasks = [asyncio.create_task(one(symbol)) for symbol in symbols]
+    try:
+        pairs = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    return dict(pairs)
 
 
 def _index_payload(payload: Any, name: str) -> dict[str, Mapping[str, Any]]:

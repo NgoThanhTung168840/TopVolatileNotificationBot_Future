@@ -133,9 +133,15 @@ Nếu dataset không chứng minh được target, T2 là NO-GO; không hạ pre
 - [x] Continuous untouched corpus hoàn tất: 43 symbol, mỗi symbol >=24 giờ, checksum hợp lệ và không dùng để tune.
 - [x] Chủ dự án duyệt metric targets.
 
-## 12. T2 live-calibration labeling protocol
+## 12. T2 historical-calibration labeling protocol
 
-- Mỗi live collection session dài 6 giờ; không yêu cầu một tiến trình 24 giờ.
+- Calibration dataset dùng public historical REST backfill 1m và causal replay; mặc định tối đa
+  7 ngày mỗi run. Không yêu cầu chờ wall-clock để thu dữ liệu gán nhãn.
+- Historical replay chỉ sử dụng dữ liệu có close time nhỏ hơn evaluation time. Hai purge gap 90 phút
+  được đặt giữa calibration/validation và validation/holdout.
+- Book, mark, funding và basis lịch sử không được suy diễn. Dataset gán nhãn trend dùng
+  `CANDLE_5M_QUOTE_VOLUME_PROXY` cho liquidity bucket; execution fields proxy không được dùng để
+  tuyên bố chất lượng thực thi.
 - `INSUFFICIENT` được bổ sung bằng 20 controlled contract fixtures, chia đều cho năm lỗi:
   thiếu warm-up, candle gap, duplicate candle, open/future candle và invalid OHLC.
 - Controlled fixtures vẫn phải được hai reviewer blind độc lập đánh nhãn; manifest mutation chỉ được
@@ -145,3 +151,5 @@ Nếu dataset không chứng minh được target, T2 là NO-GO; không hạ pre
 - Khi mọi shortage bằng 0, packet generator phải dừng và không tạo thêm packet.
 - Threshold selection chỉ chuyển sang `READY` sau khi corpus consensus tổng hợp đạt minimum của cả sáu
   lớp và từng vòng dual-review đạt Cohen's kappa tối thiểu `0.70`.
+- Live REST chỉ còn là smoke 15–30 phút cho scheduler, closed-candle, retry/rate-limit và delivery.
+  T5 production shadow 6 giờ vẫn là gate vận hành riêng, không phải nguồn calibration label.
