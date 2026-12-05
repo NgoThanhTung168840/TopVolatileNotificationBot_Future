@@ -1,0 +1,67 @@
+{
+  "schema_version": "short-term-trend-owner-reference-v2",
+  "timezone": "Asia/Bangkok",
+  "purpose": "Owner acceptance only; excluded from calibration, validation and holdout",
+  "samples": [
+    {
+      "sample_id": "OWNER-CKB-UP-01",
+      "symbol": "CKBUSDT",
+      "direction": "UP",
+      "data_start": "2026-12-05T21:30:00+07:00",
+      "data_end": "2026-12-06T01:20:00+07:00",
+      "trend_start": "2026-12-05T22:25:00+07:00",
+      "trend_end": "2026-12-05T23:40:00+07:00",
+      "expected_alert_start": "2026-12-05T22:40:00+07:00",
+      "expected_alert_end": "2026-12-05T22:50:00+07:00",
+      "note": "tăng đều"
+    },
+    {
+      "sample_id": "OWNER-STRK-UP-01",
+      "symbol": "STRKUSDT",
+      "direction": "UP",
+      "data_start": "2026-12-05T19:55:00+07:00",
+      "data_end": "2026-12-05T23:55:00+07:00",
+      "trend_start": "2026-12-05T20:00:00+07:00",
+      "trend_end": "2026-12-05T23:10:00+07:00",
+      "expected_alert_start": "2026-12-05T20:20:00+07:00",
+      "expected_alert_end": "2026-12-05T20:25:00+07:00",
+      "note": "tăng đều, pullback nhỏ"
+    },
+    {
+      "sample_id": "OWNER-O-UP-01",
+      "symbol": "OUSDT",
+      "direction": "UP",
+      "data_start": "2026-12-05T18:30:00+07:00",
+      "data_end": "2026-12-05T20:40:00+07:00",
+      "trend_start": "2026-12-05T19:27:00+07:00",
+      "trend_end": "2026-12-05T19:41:00+07:00",
+      "expected_alert_start": "2026-12-05T19:31:00+07:00",
+      "expected_alert_end": "2026-12-05T19:32:00+07:00",
+      "note": "tăng nhanh"
+    },
+    {
+      "sample_id": "OWNER-ZEREBRO-DOWN-01",
+      "symbol": "ZEREBROUSDT",
+      "direction": "DOWN",
+      "data_start": "2026-12-05T04:45:00+07:00",
+      "data_end": "2026-12-05T07:00:00+07:00",
+      "trend_start": "2026-12-05T05:37:00+07:00",
+      "trend_end": "2026-12-05T06:09:00+07:00",
+      "expected_alert_start": "2026-12-05T05:45:00+07:00",
+      "expected_alert_end": "2026-12-05T05:46:00+07:00",
+      "note": "giảm mạnh"
+    },
+    {
+      "sample_id": "OWNER-ZEREBRO-DOWN-02",
+      "symbol": "ZEREBROUSDT",
+      "direction": "DOWN",
+      "data_start": "2026-12-05T11:50:00+07:00",
+      "data_end": "2026-12-05T15:30:00+07:00",
+      "trend_start": "2026-12-05T12:29:00+07:00",
+      "trend_end": "2026-12-05T15:02:00+07:00",
+      "expected_alert_start": "2026-12-05T12:34:00+07:00",
+      "expected_alert_end": "2026-12-05T12:35:00+07:00",
+      "note": "giảm đều, có pullback"
+    }
+  ]
+}

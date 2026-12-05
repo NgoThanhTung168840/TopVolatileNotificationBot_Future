@@ -116,3 +116,16 @@ Blocker kỹ thuật trước threshold freeze: offline calibration hiện dùng
 tick-floor, trong khi production contract yêu cầu tick size từ `exchangeInfo`. Phải lưu và sử dụng
 PRICE_FILTER.tickSize theo symbol trong historical artifact trước khi freeze threshold.
 
+## Owner-reference v2 — 5 mẫu ngày 2026-12-05
+
+Năm mẫu owner được lưu tách khỏi calibration/validation/holdout và replay causal bằng tickSize từ
+`exchangeInfo`. Kết quả strict expected-window ban đầu: OUSDT UP đạt; CKBUSDT UP trễ 2 phút;
+STRKUSDT UP trễ 1 phút; ZEREBROUSDT DOWN mạnh được phát hiện sớm 4 phút và tiếp tục qualify trong
+expected window. Mẫu ZEREBROUSDT DOWN thứ hai chưa hợp lệ làm acceptance: close từ 0.022918 tại
+12:29 lên 0.023919 tại 15:02, return `+4.3677%`, và W5/W10/W15 tại 12:34–12:35 đều UP, trái với
+expected direction DOWN. Cần owner xác nhận lại interval trước khi điều chỉnh detector.
+
+Không hạ threshold hoặc hard-code symbol/time để ép năm mẫu pass. Trend chậm CKB/STRK cho thấy cần
+thiết kế watch/accumulation state riêng nếu owner giữ nguyên expected windows; thay đổi này phải được
+đánh giá false-positive trên corpus trước khi production.
+
