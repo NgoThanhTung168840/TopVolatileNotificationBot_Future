@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
 import time
 from decimal import Decimal
@@ -15,13 +14,15 @@ from top_futures_notification_bot.rapid_alerting import ResourceArbiter
 from top_futures_notification_bot.trend_production import (
     FrozenTrendEvaluator,
     load_frozen_trend_artifact,
+    trend_artifact_sha256,
 )
 from top_futures_notification_bot.trend_rest_scanner import TrendMarketData
 from top_futures_notification_bot.weight import RequestWeightGovernor
 
 
 async def smoke(artifact_path: Path, symbol: str) -> dict[str, object]:
-    digest = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+    document = json.loads(artifact_path.read_text(encoding="utf-8"))
+    digest = trend_artifact_sha256(document)
     artifact = load_frozen_trend_artifact(str(artifact_path), digest)
     client = BinanceHttpClient(
         transport=HttpxTransport(

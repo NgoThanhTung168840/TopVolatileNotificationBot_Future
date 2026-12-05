@@ -50,13 +50,13 @@ def load_frozen_trend_artifact(path: str, expected_sha256: str) -> FrozenTrendAr
         payload = Path(path).read_bytes()
     except OSError as exc:
         raise ValueError("trend artifact is unavailable") from exc
-    actual = hashlib.sha256(payload).hexdigest()
-    if actual.lower() != expected_sha256.lower():
-        raise ValueError("trend artifact hash mismatch")
     try:
         document: Any = json.loads(payload)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("trend artifact is not valid JSON") from exc
+    actual = trend_artifact_sha256(document)
+    if actual.lower() != expected_sha256.lower():
+        raise ValueError("trend artifact hash mismatch")
     if (
         not isinstance(document, dict)
         or document.get("schema_version") != "trend-production-policy-v1"
@@ -110,6 +110,22 @@ def load_frozen_trend_artifact(path: str, expected_sha256: str) -> FrozenTrendAr
     ) or detector.max_execution_age_ms <= 0:
         raise ValueError("trend detector limits are invalid")
     return FrozenTrendArtifact(actual, lifecycle, detector)
+
+
+def trend_artifact_sha256(document: Any) -> str:
+    """Return a platform-independent digest of the parsed JSON contract."""
+
+    try:
+        canonical = json.dumps(
+            document,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("trend artifact cannot be canonicalized") from exc
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def _integer(source: dict[str, Any], name: str) -> int:

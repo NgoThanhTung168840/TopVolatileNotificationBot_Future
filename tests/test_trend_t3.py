@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +10,7 @@ from top_futures_notification_bot.config import ConfigurationError, Settings
 from top_futures_notification_bot.telegram import DeliveryResult
 from top_futures_notification_bot.trend_alerting import commit_trend_delivery
 from top_futures_notification_bot.trend_features import TrendDirection
+from top_futures_notification_bot.trend_production import trend_artifact_sha256
 from top_futures_notification_bot.trend_queue import TrendCandidate, TrendPendingQueue
 from top_futures_notification_bot.trend_state import (
     TrendEvidence,
@@ -239,7 +239,7 @@ def _write_policy(path: Path, decision: str = "GO") -> str:
         ),
         encoding="utf-8",
     )
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return trend_artifact_sha256(json.loads(path.read_text(encoding="utf-8")))
 
 
 def test_trend_config_defaults_off_and_production_requires_artifact(tmp_path: Path) -> None:
@@ -278,7 +278,7 @@ def test_trend_config_defaults_off_and_production_requires_artifact(tmp_path: Pa
     invalid = json.loads(artifact.read_text(encoding="utf-8"))
     invalid["lifecycle"]["confirmation_evaluations"] = 2.5
     artifact.write_text(json.dumps(invalid), encoding="utf-8")
-    invalid_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    invalid_digest = trend_artifact_sha256(invalid)
     with pytest.raises(ConfigurationError, match="invalid policy values"):
         Settings.from_env(
             {
