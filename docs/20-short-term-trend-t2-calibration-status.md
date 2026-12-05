@@ -42,6 +42,21 @@ Kết quả vẫn **NO-GO** với blocker
 Tick size trong draft mới là observed decimal quantum, chưa phải exchange filter chính thức;
 đây cũng là input phải thay thế trước production artifact.
 
+## T2.3 — Blind dual-review và threshold gate
+
+Packet blind 6 giờ chứa 60 interval không overlap: 20 calibration, 20 validation và 20
+holdout; mỗi interval có 60 nến pre-roll và 30 nến review. Capture ngắn không thể tạo 120
+interval không overlap trong ba split nên packet không được nhân bản để đạt số lượng giả.
+
+Hai reviewer độc lập đã gán đủ 60 mẫu. Raw agreement đạt `95%`, Cohen's kappa đạt `0.8730`
+và vượt gate `0.70`. Ba bất đồng được adjudicate sau khi tính kappa. Consensus cuối gồm 46
+`NO_TREND`, 9 `CHOP`, 2 `DOWN`, 2 `SPIKE_REVERSAL`, 1 `UP`, 0 `INSUFFICIENT`.
+
+Minimum per-class của contract T0 không đạt. Vì vậy threshold selection trả `BLOCKED /
+INSUFFICIENT_PER_CLASS_LABELS`; không có threshold được freeze và holdout vẫn niêm phong với
+`NOT_RUN / NO_FROZEN_VALIDATION_THRESHOLD`. Đây là kết quả fail-closed, không phải lỗi chạy
+tooling và không được phép hạ minimum target chỉ để phát hành scorer.
+
 T2.3 labeling packet dùng 60 interval blind, cân bằng 20 interval cho mỗi temporal split và
 15 mining hint cho từng nhóm UP/DOWN/spike-chop/neutral. Mỗi interval chứa đúng 60 candle
 pre-roll và 30 candle review, không overlap cùng symbol. Mining hint nằm riêng trong manifest,
