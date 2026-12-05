@@ -27,3 +27,18 @@ $env:PYTHONPATH = (Join-Path (Get-Location) 'src')
 ..\..\.venv\Scripts\python.exe -m mypy src\top_futures_notification_bot\trend_calibration.py
 ```
 
+## T2.2 — Dataset 6 giờ ngày 2026-12-05
+
+Capture `.t2-data/t2-6h-20261204T202602Z` đã được xác minh `COMPLETE`: 360 chu kỳ,
+20 symbol, 7.200 execution snapshot, 8.680 candle, không rejection và checksum khớp.
+
+`scripts/prepare_trend_t2_calibration.py` thực hiện validation, split thời gian causal
+60/20/20, tính 7.200 T1 feature snapshot, fit liquidity/volatility bucket và empirical CDF chỉ
+từ calibration split. Output cục bộ nằm trong `prepared-v1/` cạnh capture.
+
+Kết quả vẫn **NO-GO** với blocker
+`MISSING_REVIEWED_LABELS_FOR_THRESHOLD_AND_HOLDOUT`: capture không có nhãn reviewer nên không
+được phép chọn threshold, tính precision/recall, audit holdout hoặc phát hành production scorer.
+Tick size trong draft mới là observed decimal quantum, chưa phải exchange filter chính thức;
+đây cũng là input phải thay thế trước production artifact.
+
