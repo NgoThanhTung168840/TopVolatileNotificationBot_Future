@@ -28,7 +28,7 @@ RULES = {
         r"/fapi/v\d+/(?:" + "account|" + "order" + r")(?:\b|/)"
     ),
     "populated_secret_env": re.compile(
-        r"^(?:TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID|TELEGRAM_ADMIN_CHAT_ID)\s*=\s*\S+",
+        r"^(?:TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID|TELEGRAM_ADMIN_CHAT_ID)[ \t]*=[ \t]*\S+",
         re.MULTILINE,
     ),
 }

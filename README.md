@@ -27,9 +27,25 @@ Bot quan sát độc lập cho **Binance USDⓈ-M Futures**, chỉ theo dõi h�
 
 ## Chạy an toàn
 
-Mặc định entrypoint chỉ validate cấu hình và không gọi mạng. Để chạy scheduler, đặt
-`TOP_FUTURES_RUN_SERVICE=true` và giữ `DRY_RUN=true`. Chỉ bật Telegram sau canary được duyệt.
-Binance chỉ dùng public REST; không cấu hình API key.
+Ứng dụng tự đọc file `.env` trong thư mục đang chạy; biến môi trường của Windows (nếu có)
+được ưu tiên hơn giá trị trong file. Tạo cấu hình một lần bằng PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+Điền `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, đặt `TELEGRAM_ENABLED=true` và
+`TOP_FUTURES_RUN_SERVICE=true`. Sau đó mỗi lần khởi động chỉ cần:
+
+```powershell
+python -m top_futures_notification_bot
+```
+
+`.env` đã được Git bỏ qua và không được đưa token vào `.env.example`. Có thể dùng file ở vị trí
+khác bằng biến `TOP_FUTURES_ENV_FILE`. Mặc định entrypoint chỉ validate cấu hình và không gọi
+mạng. Giữ `DRY_RUN=true` cho đến khi canary được duyệt. Binance chỉ dùng public REST; không cấu
+hình API key.
 
 Fixture smoke: `python scripts/release_smoke.py`. Live public smoke:
 `python scripts/release_smoke.py --live`. Deployment mẫu nằm trong `Dockerfile` và

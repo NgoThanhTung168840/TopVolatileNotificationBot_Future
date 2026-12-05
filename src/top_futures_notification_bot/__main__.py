@@ -8,6 +8,7 @@ import os
 import signal
 
 from .config import ConfigurationError, Settings
+from .env_file import EnvFileError, load_env_file
 from .logging_utils import configure_logging
 from .service import compose_service
 
@@ -33,8 +34,9 @@ def main() -> int:
     """Validate configuration and prove clean startup/shutdown without network I/O."""
 
     try:
+        load_env_file(os.environ)
         settings = Settings.from_env(os.environ)
-    except ConfigurationError as exc:
+    except (ConfigurationError, EnvFileError) as exc:
         logger = configure_logging("ERROR")
         logger.error("configuration_invalid: %s", exc)
         return 2
