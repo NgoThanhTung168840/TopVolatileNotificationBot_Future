@@ -18,6 +18,13 @@ SAMPLES_PER_SPLIT = 20
 SAMPLES_PER_STRATUM = 5
 SPLITS = ("calibration", "validation", "holdout")
 STRATA = ("UP_CANDIDATE", "DOWN_CANDIDATE", "SPIKE_CHOP_CANDIDATE", "NEUTRAL_CANDIDATE")
+DEFICIT_TO_STRATUM = {
+    "UP": "UP_CANDIDATE",
+    "DOWN": "DOWN_CANDIDATE",
+    "SPIKE_REVERSAL": "SPIKE_CHOP_CANDIDATE",
+    "CHOP": "SPIKE_CHOP_CANDIDATE",
+    "NO_TREND": "NEUTRAL_CANDIDATE",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +39,11 @@ class Candidate:
 
 
 def build_label_packet(
-    *, feature_path: Path, candle_path: Path, output_directory: Path
+    *,
+    feature_path: Path,
+    candle_path: Path,
+    output_directory: Path,
+    deficits: Mapping[str, int] | None = None,
 ) -> tuple[Path, Path]:
     features = _load_jsonl(feature_path)
     candle_rows = _load_jsonl(candle_path)
@@ -70,11 +81,15 @@ def build_label_packet(
                 )
             )
 
+    split_quotas = _split_quotas(deficits)
     selected: list[Candidate] = []
     intervals: dict[str, list[tuple[int, int]]] = defaultdict(list)
     symbol_split_count: dict[tuple[str, str], int] = defaultdict(int)
     for split in SPLITS:
         for stratum in STRATA:
+            required = split_quotas[split].get(stratum, 0)
+            if required == 0:
+                continue
             candidates = sorted(
                 pools[(split, stratum)], key=lambda item: (-item.rank, item.symbol, item.cutoff_ms)
             )
@@ -93,11 +108,12 @@ def build_label_packet(
                 intervals[item.symbol].append((start, end))
                 symbol_split_count[(item.symbol, split)] += 1
                 chosen += 1
-                if chosen == SAMPLES_PER_STRATUM:
+                if chosen == required:
                     break
-            if chosen != SAMPLES_PER_STRATUM:
+            if chosen != required:
                 raise ValueError(
-                    f"insufficient non-overlapping samples for {split}/{stratum}: {chosen}"
+                    f"insufficient non-overlapping samples for {split}/{stratum}: "
+                    f"{chosen}/{required}"
                 )
 
     if len(selected) != len(SPLITS) * SAMPLES_PER_SPLIT:
@@ -152,6 +168,10 @@ def build_label_packet(
         "stratum_counts": {
             stratum: sum(item.stratum == stratum for item in selected) for stratum in STRATA
         },
+        "input_deficits": dict(deficits) if deficits is not None else None,
+        "split_stratum_quotas": {
+            split.upper(): dict(split_quotas[split]) for split in SPLITS
+        },
         "samples": manifest_samples,
         "notice": "Mining hints are not ground-truth labels and must remain hidden from reviewers.",
     }
@@ -162,6 +182,37 @@ def build_label_packet(
     packet_path.write_text(_json(packet) + "\n", encoding="utf-8")
     manifest_path.write_text(_json(manifest) + "\n", encoding="utf-8")
     return packet_path, manifest_path
+
+
+def _split_quotas(deficits: Mapping[str, int] | None) -> Mapping[str, Mapping[str, int]]:
+    if deficits is None:
+        return {
+            split: {stratum: SAMPLES_PER_STRATUM for stratum in STRATA} for split in SPLITS
+        }
+    unknown = set(deficits) - {"UP", "DOWN", "SPIKE_REVERSAL", "CHOP", "NO_TREND", "INSUFFICIENT"}
+    if unknown:
+        raise ValueError(f"unsupported deficit labels: {sorted(unknown)}")
+    weights = {stratum: 0 for stratum in STRATA}
+    for label, stratum in DEFICIT_TO_STRATUM.items():
+        value = deficits.get(label, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("deficits must be non-negative integers")
+        weights[stratum] += value
+    if not any(weights.values()):
+        raise ValueError("label targets already met; no packet is required")
+    per_split = _largest_remainder(weights, SAMPLES_PER_SPLIT)
+    return {split: dict(per_split) for split in SPLITS}
+
+
+def _largest_remainder(weights: Mapping[str, int], capacity: int) -> Mapping[str, int]:
+    total = sum(weights.values())
+    raw = {key: capacity * value / total for key, value in weights.items()}
+    result = {key: math.floor(value) for key, value in raw.items()}
+    remaining = capacity - sum(result.values())
+    order = sorted(weights, key=lambda key: (-(raw[key] - result[key]), STRATA.index(key)))
+    for key in order[:remaining]:
+        result[key] += 1
+    return result
 
 
 def _split_bounds(features: Sequence[Mapping[str, Any]]) -> Mapping[str, tuple[int, int]]:

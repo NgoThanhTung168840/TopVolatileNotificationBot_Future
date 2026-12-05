@@ -9,6 +9,7 @@ from top_futures_notification_bot.trend_label_packet import (
     PRE_ROLL,
     REVIEW_CANDLES,
     _mining_ranks,
+    _split_quotas,
 )
 
 
@@ -54,6 +55,21 @@ def test_mining_ranks_are_directional_and_keep_hints_separate() -> None:
 def test_mining_rejects_missing_windows() -> None:
     with pytest.raises(ValueError):
         _mining_ranks({"features": {"windows": []}})
+
+
+def test_deficit_quotas_drop_satisfied_neutral_and_sum_to_twenty() -> None:
+    quotas = _split_quotas(
+        {"UP": 39, "DOWN": 32, "SPIKE_REVERSAL": 27, "CHOP": 24, "NO_TREND": 0}
+    )
+    for split in ("calibration", "validation", "holdout"):
+        assert sum(quotas[split].values()) == 20
+        assert quotas[split]["NEUTRAL_CANDIDATE"] == 0
+        assert quotas[split]["SPIKE_CHOP_CANDIDATE"] > quotas[split]["DOWN_CANDIDATE"]
+
+
+def test_deficit_quotas_stop_when_targets_are_met() -> None:
+    with pytest.raises(ValueError, match="already met"):
+        _split_quotas({"NO_TREND": 0, "INSUFFICIENT": 20})
 
 
 def test_blind_packet_fixture_has_no_label_or_stratum(tmp_path: Path) -> None:

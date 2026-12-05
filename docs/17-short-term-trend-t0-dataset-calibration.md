@@ -132,3 +132,16 @@ Nếu dataset không chứng minh được target, T2 là NO-GO; không hạ pre
 - [x] Dual-review/kappa hoàn tất: kappa 0.8199; hai reviewer đều đạt minimum cho cả sáu lớp.
 - [x] Continuous untouched corpus hoàn tất: 43 symbol, mỗi symbol >=24 giờ, checksum hợp lệ và không dùng để tune.
 - [x] Chủ dự án duyệt metric targets.
+
+## 12. T2 live-calibration labeling protocol
+
+- Mỗi live collection session dài 6 giờ; không yêu cầu một tiến trình 24 giờ.
+- `INSUFFICIENT` được bổ sung bằng 20 controlled contract fixtures, chia đều cho năm lỗi:
+  thiếu warm-up, candle gap, duplicate candle, open/future candle và invalid OHLC.
+- Controlled fixtures vẫn phải được hai reviewer blind độc lập đánh nhãn; manifest mutation chỉ được
+  mở sau khi cả hai review hoàn tất.
+- Packet live tiếp theo dùng quota theo per-class shortage. Stratum đã đủ minimum không được tiếp tục
+  chiếm quota; `SPIKE_REVERSAL` và `CHOP` dùng chung mining stratum nhưng vẫn được reviewer phân lớp.
+- Khi mọi shortage bằng 0, packet generator phải dừng và không tạo thêm packet.
+- Threshold selection chỉ chuyển sang `READY` sau khi corpus consensus tổng hợp đạt minimum của cả sáu
+  lớp và từng vòng dual-review đạt Cohen's kappa tối thiểu `0.70`.
