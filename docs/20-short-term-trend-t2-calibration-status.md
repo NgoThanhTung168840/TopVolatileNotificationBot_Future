@@ -82,3 +82,18 @@ phút và được đánh dấu rõ trong row/manifest; các field execution pro
 execution quality hoặc production readiness. Live smoke 15–30 phút và T5 shadow 6 giờ vẫn là các
 gate vận hành riêng.
 
+## T2.5 — Historical dual-review và corpus v2
+
+Packet historical v1 bị loại trước review vì audit phát hiện 9/60 interval overlap với corpus cũ.
+Generator đã bổ sung `--exclude-packet`; packet v2 đủ 60 mẫu, exclude 120 interval cũ và overlap bằng
+0. Vòng review đầu đạt raw agreement `0.7667`, kappa `0.6829`, dưới gate `0.70`; không adjudicate để
+nâng điểm giả tạo.
+
+Diagnosis cho thấy 14 bất đồng đều do phạm vi `SPIKE_REVERSAL`. Sau clarification SR-1..SR-7, hai
+reviewer re-review độc lập toàn bộ packet và đạt agreement `60/60`, kappa `1.0000`. Consensus gồm 26
+`NO_TREND`, 18 `CHOP`, 13 `DOWN`, 2 `UP`, 1 `SPIKE_REVERSAL`.
+
+Corpus v2 có 200 mẫu: UP 3, DOWN 21, SPIKE_REVERSAL 14, CHOP 34, NO_TREND 108 và INSUFFICIENT 20.
+Shortage còn UP 37, DOWN 19, SPIKE_REVERSAL 26, CHOP 6. Minimum gate và threshold selection vẫn
+`BLOCKED`; holdout `NOT_RUN`, production `NO_GO`.
+

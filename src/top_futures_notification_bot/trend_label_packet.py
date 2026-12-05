@@ -44,7 +44,10 @@ def build_label_packet(
     candle_path: Path,
     output_directory: Path,
     deficits: Mapping[str, int] | None = None,
+    excluded_windows: Sequence[tuple[str, int, int]] = (),
 ) -> tuple[Path, Path]:
+    if any(not symbol or start >= end for symbol, start, end in excluded_windows):
+        raise ValueError("excluded windows must have symbol and increasing bounds")
     features = _load_jsonl(feature_path)
     candle_rows = _load_jsonl(candle_path)
     candles: dict[str, dict[int, Mapping[str, Any]]] = defaultdict(dict)
@@ -84,6 +87,8 @@ def build_label_packet(
     split_quotas = _split_quotas(deficits)
     selected: list[Candidate] = []
     intervals: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for symbol, start, end in excluded_windows:
+        intervals[symbol].append((start, end))
     symbol_split_count: dict[tuple[str, str], int] = defaultdict(int)
     for split in SPLITS:
         for stratum in STRATA:
@@ -169,6 +174,7 @@ def build_label_packet(
             stratum: sum(item.stratum == stratum for item in selected) for stratum in STRATA
         },
         "input_deficits": dict(deficits) if deficits is not None else None,
+        "excluded_window_count": len(excluded_windows),
         "split_stratum_quotas": {
             split.upper(): dict(split_quotas[split]) for split in SPLITS
         },

@@ -58,6 +58,17 @@ Tập tối thiểu trước calibration:
 
 `robust 1m sigma` dùng đúng 59 return từ 60 pre-roll candles theo data contract. Các boundary bằng ngưỡng được tính là đạt. Confidence HIGH khi vượt mọi boundary ít nhất 20%, MEDIUM khi đạt nhưng nằm trong 20% boundary, LOW khi classification phụ thuộc một boundary duy nhất. Reviewer phải ghi raw metric tại `confirmable_time` trong reason để review có thể tái lập.
 
+Clarification `SPIKE_REVERSAL` SR-1..SR-7 ngày 2026-12-06:
+
+- Xét mọi candidate step `>=4σ`, không chỉ nến lớn nhất; tie-break theo contribution giảm dần rồi
+  open time tăng dần.
+- Candidate phải đồng thời chiếm `>=60%` peak excursion và `>=60%` toàn close-range của interval.
+- Recovery được cap trong `[0,1]`; cả first recovery và final close phải giữ recovery `>=50%`.
+- Loại spike nếu sau recovery xuất hiện close extreme mới cùng hướng hoặc một qualifying trend prefix
+  cùng hướng dài ít nhất 5 nến.
+- Confidence không được thay đổi boolean eligibility. Local counter-step trong một trend lớn không phải
+  `SPIKE_REVERSAL` nếu không đạt full-interval dominance.
+
 Vòng review đầu ngày 2026-12-05 đạt kappa `0.511182`, không đạt. Kết quả này bị loại khỏi acceptance; guideline v2 được phát hành trước blind relabel vòng hai, không adjudicate vòng một để nâng kappa.
 
 ## 6. Split chống leakage
@@ -151,5 +162,7 @@ Nếu dataset không chứng minh được target, T2 là NO-GO; không hạ pre
 - Khi mọi shortage bằng 0, packet generator phải dừng và không tạo thêm packet.
 - Threshold selection chỉ chuyển sang `READY` sau khi corpus consensus tổng hợp đạt minimum của cả sáu
   lớp và từng vòng dual-review đạt Cohen's kappa tối thiểu `0.70`.
+- Packet mới phải nhận toàn bộ packet consensus trước làm exclusion input; mọi interval cùng symbol bị
+  overlap đều bị loại trước selection. Không được cộng cùng cửa sổ hai lần dù sample ID/split khác nhau.
 - Live REST chỉ còn là smoke 15–30 phút cho scheduler, closed-candle, retry/rate-limit và delivery.
   T5 production shadow 6 giờ vẫn là gate vận hành riêng, không phải nguồn calibration label.

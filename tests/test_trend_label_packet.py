@@ -10,6 +10,7 @@ from top_futures_notification_bot.trend_label_packet import (
     REVIEW_CANDLES,
     _mining_ranks,
     _split_quotas,
+    build_label_packet,
 )
 
 
@@ -70,6 +71,16 @@ def test_deficit_quotas_drop_satisfied_neutral_and_sum_to_twenty() -> None:
 def test_deficit_quotas_stop_when_targets_are_met() -> None:
     with pytest.raises(ValueError, match="already met"):
         _split_quotas({"NO_TREND": 0, "INSUFFICIENT": 20})
+
+
+def test_excluded_window_contract_rejects_invalid_bounds() -> None:
+    with pytest.raises(ValueError, match="excluded windows"):
+        build_label_packet(
+            feature_path=Path("missing"),
+            candle_path=Path("missing"),
+            output_directory=Path("missing"),
+            excluded_windows=(("BTCUSDT", 10, 10),),
+        )
 
 
 def test_blind_packet_fixture_has_no_label_or_stratum(tmp_path: Path) -> None:
