@@ -209,8 +209,9 @@ def _write_policy(path: Path, decision: str = "GO") -> str:
     path.write_text(
         json.dumps(
             {
-                "schema_version": 1,
+                "schema_version": "trend-production-policy-v1",
                 "production_decision": decision,
+                "approval_basis": "owner-acceptance-baseline-v2",
                 "lifecycle": {
                     "score_threshold": 70,
                     "acceleration_threshold": 90,
@@ -220,6 +221,19 @@ def _write_policy(path: Path, decision: str = "GO") -> str:
                     "weakening_evaluations": 2,
                     "ending_evaluations": 4,
                     "rearm_evaluations": 2,
+                },
+                "detector": {
+                    "return_vol_strength": 3.0,
+                    "directional_efficiency": 0.55,
+                    "progressive_close_ratio": 0.6,
+                    "regression_fit": 0.65,
+                    "structure": 0.55,
+                    "max_pullback_ratio": 0.8,
+                    "max_single_candle_contribution": 1.2,
+                    "max_spread_bps": 5.0,
+                    "max_last_mark_bps": 20.0,
+                    "max_execution_age_ms": 5000,
+                    "min_top_book_notional": 0.0,
                 },
             }
         ),
@@ -265,7 +279,7 @@ def test_trend_config_defaults_off_and_production_requires_artifact(tmp_path: Pa
     invalid["lifecycle"]["confirmation_evaluations"] = 2.5
     artifact.write_text(json.dumps(invalid), encoding="utf-8")
     invalid_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    with pytest.raises(ConfigurationError, match="invalid lifecycle values"):
+    with pytest.raises(ConfigurationError, match="invalid policy values"):
         Settings.from_env(
             {
                 "TREND_ALERT_ENABLED": "true",

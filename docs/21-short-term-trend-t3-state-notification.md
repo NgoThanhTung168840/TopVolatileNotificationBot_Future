@@ -1,6 +1,6 @@
 # T3 — State, verification and notification infrastructure
 
-Status: **implemented, production disabled**.
+Status: **implemented; owner-baseline production policy approved 2026-12-06**.
 
 T3 adds infrastructure only. It does not connect the detector to `service.py`; that is T4.
 The legacy five-minute report and Rapid modules are unchanged.
@@ -24,8 +24,9 @@ The legacy five-minute report and Rapid modules are unchanged.
 ## Production gate
 
 `TREND_ALERT_ENABLED` defaults to `false`. Enabling it requires both an artifact path and an
-explicit SHA-256 digest. The current T2 decision is `NO_GO` because causal historical execution
-snapshots are missing, so no production artifact is approved and T3 must remain disabled.
+explicit SHA-256 digest. The owner-approved v1 production artifact supplies the detector,
+lifecycle and execution gates. The earlier statistical T2 calibration remains `NO_GO`; therefore
+the initial release is an observed owner-baseline rollout and makes no corpus-wide metric claim.
 
 ## Verification
 

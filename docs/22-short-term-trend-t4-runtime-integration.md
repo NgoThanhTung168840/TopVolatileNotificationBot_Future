@@ -14,23 +14,25 @@ observationally inert; shadow mode evolves lifecycle state without REST or Teleg
 
 ## Production gate
 
-Production alert composition remains **NO_GO**. The current T2 evidence artifact has
-`production_decision=NO_GO` and contains no approved frozen scorer. T4 therefore does
-not invent thresholds and does not instantiate a production trend runtime in
-`compose_service`. `TREND_ALERT_ENABLED=true` continues to fail configuration unless
-an artifact with the exact SHA-256, schema and `GO` decision is supplied.
+Chủ dự án đã duyệt ngày 2026-12-06 cho phép dùng bộ owner-reference v2 làm acceptance
+baseline ban đầu và bổ sung regression case trong quá trình vận hành. Artifact
+`config/trend-production-policy-v1.json` vì vậy là **owner-baseline GO**, không phải tuyên bố
+đã đạt precision/recall thống kê trên corpus lớn. Artifact chứa đầy đủ detector, lifecycle,
+execution gates, approval basis và được xác thực bằng SHA-256 trước khi composition.
 
-The present T2 artifact contract serializes lifecycle thresholds only; it does not
-serialize the frozen bucket boundaries, empirical CDFs, veto policy and execution
-policy required to reconstruct `score_trend`. Consequently an end-to-end production
-WebSocket subscription cannot be truthfully composed yet. Passing an arbitrary
-runtime is rejected unless it is created by the composition factory with the actual
-shared periodic arbiter and its immutable mode and policy hash match validated
-settings. Production composition is explicitly unavailable until the scorer schema
-exists; a lifecycle-only `GO` file plus an arbitrary evaluator is never accepted.
+`compose_service` hiện tự dựng evaluator, REST verifier, lifecycle, Telegram delivery và bộ quét
+REST-first sau mỗi nến 1 phút đóng. Bộ quét warm-up 75 nến, chỉ dùng hợp đồng USDT perpetual
+`TRADING`, dùng `PRICE_FILTER.tickSize`, chia sẻ resource arbiter với báo cáo 5 phút và nhường
+tài nguyên khi periodic batch chạy. Artifact sai hash/schema/decision, thiếu Telegram delivery
+hoặc cấu hình không khớp đều fail closed.
 
-The runtime accepts a `TrendEvaluator` only through explicit composition. T5 may use
-this seam for shadow collection after a reviewed evaluator artifact exists.
+Owner-reference v2 có bốn case hợp lệ dùng làm timing baseline với tolerance vận hành ±5 phút.
+Case `OWNER-ZEREBRO-DOWN-02` được giữ làm known data conflict: giá đóng trong interval tăng thay
+vì giảm nên không được dùng để ép detector phát DOWN. Calibration T2 cũ vẫn là NO_GO cho mọi
+tuyên bố metric thống kê; owner-baseline GO chỉ cho phép vận hành có giới hạn và thu regression.
+
+Dependency injection vẫn được giữ cho test, nhưng production mặc định chỉ nhận evaluator được dựng
+từ artifact đã xác thực.
 
 ## Executable checks
 

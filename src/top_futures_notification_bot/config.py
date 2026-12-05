@@ -364,10 +364,10 @@ class Settings:
                 raise ConfigurationError(
                     "TREND_CALIBRATION_ARTIFACT_SHA256 must be a SHA-256 hex digest"
                 )
-            from .trend_policy import load_approved_trend_policy
+            from .trend_production import load_frozen_trend_artifact
 
             try:
-                load_approved_trend_policy(self.trend_calibration_artifact_path, digest)
+                load_frozen_trend_artifact(self.trend_calibration_artifact_path, digest)
             except ValueError as exc:
                 raise ConfigurationError(str(exc)) from exc
 

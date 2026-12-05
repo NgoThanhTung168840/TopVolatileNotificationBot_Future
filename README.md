@@ -60,6 +60,30 @@ Fixture smoke: `python scripts/release_smoke.py`. Live public smoke:
 - Rapid Move legacy đã được triển khai nhưng phải giữ disabled và không còn là nghiệp vụ hiện hành.
 - Short-Term Persistent Trend đã chốt nghiệp vụ; technical/API/fixture/calibration plan mới phải được duyệt trước khi sửa code.
 
+## Trend Alert
+
+Trend Alert dùng nến 1 phút đã đóng, warm-up 75 nến và quét REST-first sau mỗi mốc phút. Policy
+được khóa tại `config/trend-production-policy-v1.json`; runtime chỉ khởi động khi SHA-256 trong
+cấu hình khớp tuyệt đối. Baseline đầu được chủ dự án duyệt từ owner-reference v2; đây là chế độ
+vận hành có giám sát, không phải cam kết precision/recall thống kê trên toàn thị trường.
+
+Để bật cùng Telegram, giữ hai dòng artifact trong `.env.example`, sau đó đặt:
+
+```dotenv
+TREND_ALERT_ENABLED=true
+TREND_SHADOW_ENABLED=false
+```
+
+`DRY_RUN=true` hoặc Telegram chưa bật sẽ tự ép Trend runtime sang shadow và tuyệt đối không gửi.
+Chỉ khi `DRY_RUN=false`, Telegram hợp lệ và `TREND_ALERT_ENABLED=true` thì cảnh báo mới được gửi.
+
+Mọi cảnh báo sai/bỏ sót thực tế phải được bổ sung thành regression fixture trước khi đổi policy.
+Live smoke chỉ đọc, không Telegram và không đặt lệnh:
+
+```powershell
+python scripts/trend_live_smoke.py --symbol BTCUSDT
+```
+
 ## Quality gates
 
 ```powershell

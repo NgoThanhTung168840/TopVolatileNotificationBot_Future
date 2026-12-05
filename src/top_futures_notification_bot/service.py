@@ -30,6 +30,10 @@ from .renderer import AlertRedactionContext
 from .scheduler import Scheduler
 from .state import ReportState
 from .telegram import AdminAlertCooldown, HttpxTelegramTransport, TelegramSender
+from .trend_production import FrozenTrendEvaluator, load_frozen_trend_artifact
+from .trend_rest_scanner import TrendMarketData, TrendProductionSubsystem, TrendRestScanner
+from .trend_runtime import TrendRuntime
+from .trend_verifier import TrendRestVerifier
 from .universe import ExchangeInfoCache
 from .weight import RequestWeightGovernor
 
@@ -96,14 +100,10 @@ def compose_service(
     trend_runtime_factory: Callable[[ResourceArbiter], Any] | None = None,
 ) -> Service:
     trend_requested = settings.trend_alert_enabled or settings.trend_shadow_enabled
-    if settings.trend_alert_enabled:
-        raise ConfigurationError(
-            "production trend composition is unavailable until T2 serializes an approved scorer"
-        )
-    if trend_requested and trend_runtime_factory is None:
-        raise ConfigurationError(
-            "trend runtime requires an explicitly composed frozen T2 evaluator; current T2 is NO_GO"
-        )
+    trend_effective_shadow = settings.trend_shadow_enabled or (
+        settings.trend_alert_enabled and (settings.dry_run or not settings.telegram_enabled)
+    )
+    trend_effective_alert = settings.trend_alert_enabled and not trend_effective_shadow
     if not trend_requested and trend_runtime_factory is not None:
         raise ConfigurationError("injected trend runtime requires an explicit trend mode")
     secrets = (
@@ -200,14 +200,71 @@ def compose_service(
         rapid_concurrency=settings.rapid_verification_concurrency,
         rapid_budget_allowed=rapid_headroom,
     )
-    trend_runtime = (
-        trend_runtime_factory(resource_arbiter) if trend_runtime_factory is not None else None
-    )
+    trend_runtime = None
+    if trend_runtime_factory is not None:
+        trend_runtime = trend_runtime_factory(resource_arbiter)
+    elif trend_requested:
+        if (
+            not settings.trend_calibration_artifact_path
+            or not settings.trend_calibration_artifact_sha256
+        ):
+            raise ConfigurationError("trend mode requires an authenticated production artifact")
+        if trend_effective_alert and shared_delivery is None:
+            raise ConfigurationError("production trend alerts require Telegram delivery")
+        try:
+            artifact = load_frozen_trend_artifact(
+                settings.trend_calibration_artifact_path,
+                settings.trend_calibration_artifact_sha256,
+            )
+        except ValueError as exc:
+            raise ConfigurationError(f"invalid trend production artifact: {exc}") from exc
+        market_data = TrendMarketData(
+            client=client,
+            arbiter=resource_arbiter,
+            now_ms=now_ms,
+            concurrency=settings.trend_verification_concurrency,
+        )
+        evaluator = FrozenTrendEvaluator(artifact, tick_sizes=market_data.tick_sizes)
+        trend_verifier = TrendRestVerifier(
+            candles=market_data.candles,
+            execution=market_data.execution,
+            score=evaluator.score,
+            universe=lambda: market_data.universe,
+            generation=lambda: 1,
+            now_ms=now_ms,
+            tick_size=lambda symbol: market_data.tick_sizes.get(symbol),
+            policy_hash=artifact.sha256,
+            maximum_age_ms=120_000,
+            score_tolerance=0.01,
+            max_spread_bps=artifact.detector.max_spread_bps,
+            min_top_book_notional=artifact.detector.min_top_book_notional,
+            max_last_mark_bps=artifact.detector.max_last_mark_bps,
+            max_execution_age_ms=artifact.detector.max_execution_age_ms,
+        )
+        runtime = TrendRuntime(
+            enabled=True,
+            shadow=trend_effective_shadow,
+            evaluator=evaluator,
+            policy=artifact.lifecycle,
+            verifier=trend_verifier,
+            sender=shared_delivery or _DryRunDelivery(),
+            arbiter=resource_arbiter,
+            universe=lambda: frozenset(market_data.universe),
+            worker_count=settings.trend_verification_concurrency,
+            queue_capacity=settings.trend_pending_queue_capacity,
+            rate_cap=RapidRateCap(limit=settings.trend_telegram_max_alerts_per_minute),
+            verification_deadline_seconds=float(settings.trend_verification_deadline_seconds),
+            policy_hash=artifact.sha256,
+        )
+        trend_runtime = TrendProductionSubsystem(
+            runtime,
+            TrendRestScanner(data=market_data, runtime=runtime, now_ms=now_ms),
+        )
     if trend_runtime is not None:
         try:
             trend_runtime.validate_composition(
-                alert_enabled=settings.trend_alert_enabled,
-                shadow_enabled=settings.trend_shadow_enabled,
+                alert_enabled=trend_effective_alert,
+                shadow_enabled=trend_effective_shadow,
                 policy_hash=settings.trend_calibration_artifact_sha256,
                 arbiter=resource_arbiter,
             )

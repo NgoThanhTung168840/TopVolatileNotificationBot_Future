@@ -204,8 +204,8 @@ def test_disabled_runtime_is_observationally_inert() -> None:
     assert not health.running and health.counters.closed_candles == 0
 
 
-def test_composition_fails_closed_without_frozen_t2_evaluator() -> None:
-    with pytest.raises(ConfigurationError, match="current T2 is NO_GO"):
+def test_composition_fails_closed_without_authenticated_artifact() -> None:
+    with pytest.raises(ConfigurationError, match="authenticated production artifact"):
         compose_service(Settings(trend_shadow_enabled=True))
 
     with pytest.raises(ConfigurationError, match="requires an explicit trend mode"):
@@ -232,8 +232,8 @@ def test_shadow_factory_receives_the_periodic_shared_arbiter() -> None:
     assert service.trend_runtime is not None and len(captured) == 1
 
 
-def test_production_composition_rejects_lifecycle_only_artifact_contract() -> None:
-    with pytest.raises(ConfigurationError, match="until T2 serializes an approved scorer"):
+def test_production_composition_rejects_invalid_injected_runtime() -> None:
+    with pytest.raises(ConfigurationError, match="invalid trend runtime composition"):
         compose_service(
             Settings(trend_alert_enabled=True),
             trend_runtime_factory=lambda _arbiter: object(),
