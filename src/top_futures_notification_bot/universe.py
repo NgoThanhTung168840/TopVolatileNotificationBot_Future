@@ -68,7 +68,10 @@ def parse_exchange_info(payload: Any) -> ExchangeSnapshot:
             status=raw["status"],
         )
         if _SYMBOL.fullmatch(spec.symbol) is None:
-            raise ContractError("exchangeInfo symbol has an invalid format")
+            # Binance can publish Unicode or otherwise unsupported contract names.
+            # They are outside this bot's explicit ASCII symbol scope and must not
+            # make the entire eligible USD-M universe unavailable.
+            continue
         if (
             spec.quote_asset == "USDT"
             and spec.contract_type == "PERPETUAL"

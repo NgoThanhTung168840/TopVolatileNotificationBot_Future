@@ -30,6 +30,17 @@ class UniverseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TypeError):
             snapshot.symbols["X"] = snapshot.symbols["BTCUSDT"]  # type: ignore[index]
 
+    def test_unsupported_unicode_symbol_is_ignored_without_hiding_valid_scope(self) -> None:
+        payload = load_json("binance/exchange_info/success.json")
+        payload["symbols"].append(
+            {
+                **payload["symbols"][0],
+                "symbol": "币安人生USDT",
+            }
+        )
+        snapshot = parse_exchange_info(payload)
+        self.assertEqual(set(snapshot.symbols), {"BTCUSDT", "ETHUSDT"})
+
     def test_contract_errors_for_missing_fields_and_empty_universe(self) -> None:
         payloads: tuple[object, ...] = (
             {},
