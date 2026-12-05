@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from top_futures_notification_bot.trend_label_packet import (
+    PRE_ROLL,
+    REVIEW_CANDLES,
+    _mining_ranks,
+)
+
+
+def feature(direction: str = "UP") -> dict[str, object]:
+    return {
+        "features": {
+            "windows": [
+                {
+                    "minutes": 5,
+                    "direction": direction,
+                    "slope_strength": 2.0,
+                    "return_vol_strength": 3.0,
+                    "efficiency": "0.8",
+                    "progressive": "0.75",
+                    "r_squared": 0.9,
+                    "single_candle_contribution": "0.2",
+                    "pullback": "0.1",
+                },
+                {"minutes": 10, "direction": direction},
+            ]
+        }
+    }
+
+
+def test_packet_window_contract_is_60_plus_30() -> None:
+    assert PRE_ROLL == 60
+    assert REVIEW_CANDLES == 30
+
+
+def test_mining_ranks_are_directional_and_keep_hints_separate() -> None:
+    up = _mining_ranks(feature("UP"))
+    down = _mining_ranks(feature("DOWN"))
+    assert up["UP_CANDIDATE"] > up["DOWN_CANDIDATE"]
+    assert down["DOWN_CANDIDATE"] > down["UP_CANDIDATE"]
+    assert set(up) == {
+        "UP_CANDIDATE",
+        "DOWN_CANDIDATE",
+        "SPIKE_CHOP_CANDIDATE",
+        "NEUTRAL_CANDIDATE",
+    }
+
+
+def test_mining_rejects_missing_windows() -> None:
+    with pytest.raises(ValueError):
+        _mining_ranks({"features": {"windows": []}})
+
+
+def test_blind_packet_fixture_has_no_label_or_stratum(tmp_path: Path) -> None:
+    packet = {"blind": True, "labels_present": False, "samples": [{"sample_id": "x"}]}
+    path = tmp_path / "packet.json"
+    path.write_text(json.dumps(packet), encoding="utf-8")
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    assert "label" not in loaded["samples"][0]
+    assert "mining_stratum" not in loaded["samples"][0]

@@ -42,3 +42,11 @@ Kết quả vẫn **NO-GO** với blocker
 Tick size trong draft mới là observed decimal quantum, chưa phải exchange filter chính thức;
 đây cũng là input phải thay thế trước production artifact.
 
+T2.3 labeling packet dùng 60 interval blind, cân bằng 20 interval cho mỗi temporal split và
+15 mining hint cho từng nhóm UP/DOWN/spike-chop/neutral. Mỗi interval chứa đúng 60 candle
+pre-roll và 30 candle review, không overlap cùng symbol. Mining hint nằm riêng trong manifest,
+không xuất hiện trong packet reviewer. Với capture chỉ 6 giờ, validation và holdout mỗi phần chỉ
+có 72 phút; vì vậy không thể tạo 120 interval không overlap. Packet 60 mẫu là mức khả thi hiện
+tại và vẫn có thể không đạt minimum per-class sau khi reviewer gán nhãn; trường hợp đó T2 giữ
+`NO_GO`.
+
