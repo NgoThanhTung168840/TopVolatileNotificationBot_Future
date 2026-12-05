@@ -97,3 +97,22 @@ Corpus v2 có 200 mẫu: UP 3, DOWN 21, SPIKE_REVERSAL 14, CHOP 34, NO_TREND 108
 Shortage còn UP 37, DOWN 19, SPIKE_REVERSAL 26, CHOP 6. Minimum gate và threshold selection vẫn
 `BLOCKED`; holdout `NOT_RUN`, production `NO_GO`.
 
+## T2.6 — Historical block thứ hai và corpus v3
+
+Block `.t2-data/t2-historical-7d-20261128T174800Z` không overlap block trước: 10.080 cycle,
+20 symbol và 39.600 snapshot. Packet deficit loại trừ 180 interval consensus cũ, có 60 sample và
+overlap bằng 0. Quota mining gồm 27 UP candidate, 12 DOWN candidate, 21 spike/chop candidate và 0
+neutral.
+
+Dual-review đạt agreement `59/60`, kappa `0.97358`. Bất đồng duy nhất là ADAUSDT có raw MAD sigma
+bằng 0; adjudication chốt `CHOP` vì feature contract cho phép sigma 0 và dùng tick-floor. Consensus
+gồm 26 NO_TREND, 25 CHOP, 7 DOWN, 2 UP, 0 SPIKE_REVERSAL.
+
+Corpus v3 có 260 mẫu: UP 5, DOWN 28, SPIKE_REVERSAL 14, CHOP 59, NO_TREND 134 và INSUFFICIENT
+20. Shortage còn UP 35, DOWN 12, SPIKE_REVERSAL 26; các lớp khác đã đạt. Minimum gate và threshold
+selection tiếp tục `BLOCKED`.
+
+Blocker kỹ thuật trước threshold freeze: offline calibration hiện dùng observed decimal quantum làm
+tick-floor, trong khi production contract yêu cầu tick size từ `exchangeInfo`. Phải lưu và sử dụng
+PRICE_FILTER.tickSize theo symbol trong historical artifact trước khi freeze threshold.
+
