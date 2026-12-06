@@ -44,6 +44,8 @@ class Sources:
         self.fail_kline: set[str] = set()
         self.reject_premium: set[str] = set()
         self.empty_tickers = False
+        self.hourly_funding_symbols: frozenset[str] = frozenset()
+        self.kline_symbols: tuple[str, ...] = ()
 
     async def core(self, *, requested_as_of_ms: int, deadline: BatchDeadline) -> CoreStage:
         self.stages.append("core")
@@ -60,10 +62,13 @@ class Sources:
             frozenset(),
             frozenset(),
         )
-        return CoreStage(requested_as_of_ms, AS_OF_MS, exchange, tickers)
+        return CoreStage(
+            requested_as_of_ms, AS_OF_MS, exchange, tickers, self.hourly_funding_symbols
+        )
 
     async def klines(self, symbols, *, as_of_ms, deadline):  # type: ignore[no-untyped-def]
         self.stages.append("klines")
+        self.kline_symbols = symbols
         return {
             symbol: (
                 Result.failure(ReasonCode.KLINE_REQUEST_FAILED)
@@ -141,6 +146,16 @@ class ConcretePipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.context.btc)
         self.assertIsNone(result.context.eth)
         self.assertNotIn("XUSDT", {candidate.symbol for candidate in result.candidates})
+
+    async def test_hourly_funding_is_excluded_before_klines(self) -> None:
+        sources = Sources(("HOURUSDT", "OTHERUSDT"))
+        sources.hourly_funding_symbols = frozenset({"HOURUSDT"})
+        result = await self.adapter(sources).build(
+            as_of_ms=AS_OF_MS, deadline=BatchDeadline.after(10)
+        )
+        self.assertEqual(sources.kline_symbols, ("OTHERUSDT",))
+        self.assertEqual(result.kline_attempted, 1)
+        self.assertEqual([candidate.symbol for candidate in result.candidates], ["OTHERUSDT"])
 
     async def test_coverage_gate_stops_before_book_at_89_and_continues_at_90(self) -> None:
         symbols = tuple(f"S{i}USDT" for i in range(10))

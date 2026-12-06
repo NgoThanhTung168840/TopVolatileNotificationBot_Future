@@ -31,6 +31,7 @@ class CoreStage:
     reference_time_ms: int
     exchange: ExchangeSnapshot
     tickers: LiquidityGateResult
+    hourly_funding_symbols: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,15 +86,16 @@ class ConcretePipelineAdapter:
         if core.as_of_ms != as_of_ms:
             raise ContractError("B01 finalized as_of differs from scheduled as_of")
         exchange_symbols = frozenset(core.exchange.symbols)
+        if not core.tickers.eligible.keys() <= exchange_symbols:
+            raise ContractError("ticker stage contains symbol outside exchange universe")
         ticker_symbols = tuple(
             sorted(
                 symbol
                 for symbol in core.tickers.eligible
                 if symbol not in {"BTCUSDT", "ETHUSDT"}
+                and symbol not in core.hourly_funding_symbols
             )
         )
-        if not set(ticker_symbols).issubset(exchange_symbols):
-            raise ContractError("ticker stage contains symbol outside exchange universe")
         if not ticker_symbols:
             return PipelineSnapshot(
                 (), build_market_context({}, all_candle_metrics={}), len(exchange_symbols), 0, 0, 0
@@ -250,7 +252,11 @@ class ProductionPipelineSources:
         reference_time_ms = self._now_ms()
         if reference_time_ms < window.server_time_ms:
             raise ContractError("snapshot reference time precedes synchronized server time")
-        return CoreStage(window.as_of_ms, reference_time_ms, exchange, tickers)
+        await self._refresh_funding_intervals(deadline)
+        hourly_symbols = frozenset(
+            symbol for symbol, interval in self._funding_intervals.items() if interval == 1
+        )
+        return CoreStage(window.as_of_ms, reference_time_ms, exchange, tickers, hourly_symbols)
 
     async def klines(
         self, symbols: tuple[str, ...], *, as_of_ms: int, deadline: BatchDeadline
@@ -280,7 +286,6 @@ class ProductionPipelineSources:
         payload = await self._client.get_json(
             "/fapi/v1/premiumIndex", documented_weight=10, params=None, deadline=deadline
         )
-        await self._refresh_funding_intervals(deadline)
         return parse_and_gate_premiums(
             payload,
             symbols=symbols,
