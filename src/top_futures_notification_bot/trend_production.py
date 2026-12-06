@@ -26,6 +26,9 @@ from .trend_verifier import TrendExecutionEvidence
 @dataclass(frozen=True, slots=True)
 class FrozenTrendDetector:
     return_vol_strength: float
+    min_abs_return_5m: float
+    min_abs_return_10m: float
+    min_abs_return_15m: float
     directional_efficiency: float
     progressive_close_ratio: float
     regression_fit: float
@@ -59,7 +62,8 @@ def load_frozen_trend_artifact(path: str, expected_sha256: str) -> FrozenTrendAr
         raise ValueError("trend artifact hash mismatch")
     if (
         not isinstance(document, dict)
-        or document.get("schema_version") != "trend-production-policy-v1"
+        or document.get("schema_version")
+        not in {"trend-production-policy-v1", "trend-production-policy-v2"}
         or document.get("production_decision") != "GO"
         or document.get("approval_basis") != "owner-acceptance-baseline-v2"
     ):
@@ -81,6 +85,9 @@ def load_frozen_trend_artifact(path: str, expected_sha256: str) -> FrozenTrendAr
         )
         detector = FrozenTrendDetector(
             return_vol_strength=_number(detector_raw, "return_vol_strength"),
+            min_abs_return_5m=_optional_number(detector_raw, "min_abs_return_5m"),
+            min_abs_return_10m=_optional_number(detector_raw, "min_abs_return_10m"),
+            min_abs_return_15m=_optional_number(detector_raw, "min_abs_return_15m"),
             directional_efficiency=_ratio(detector_raw, "directional_efficiency"),
             progressive_close_ratio=_ratio(detector_raw, "progressive_close_ratio"),
             regression_fit=_ratio(detector_raw, "regression_fit"),
@@ -101,6 +108,9 @@ def load_frozen_trend_artifact(path: str, expected_sha256: str) -> FrozenTrendAr
         not math.isfinite(value) or value < 0
         for value in (
             detector.return_vol_strength,
+            detector.min_abs_return_5m,
+            detector.min_abs_return_10m,
+            detector.min_abs_return_15m,
             detector.max_pullback_ratio,
             detector.max_single_candle_contribution,
             detector.max_spread_bps,
@@ -143,6 +153,10 @@ def _number(source: dict[str, Any], name: str) -> float:
     if not math.isfinite(result):
         raise ValueError(name)
     return result
+
+
+def _optional_number(source: dict[str, Any], name: str) -> float:
+    return 0.0 if name not in source else _number(source, name)
 
 
 def _ratio(source: dict[str, Any], name: str) -> float:
@@ -208,15 +222,26 @@ class FrozenTrendEvaluator:
     ) -> TrendScoreResult:
         policy = self.artifact.detector
         primary = features.window(5)
+        medium = features.window(10)
+        long = features.window(15)
         opposite = (
             TrendDirection.DOWN
             if primary.direction is TrendDirection.UP
             else TrendDirection.UP
         )
-        confirmation = features.window(10)
+        confirmation = medium
+        absolute_returns = {
+            5: abs(math.expm1(primary.net_log_return)),
+            10: abs(math.expm1(medium.net_log_return)),
+            15: abs(math.expm1(long.net_log_return)),
+        }
         if (
             primary.direction is TrendDirection.NEUTRAL
             or confirmation.direction is opposite
+            or long.direction is not primary.direction
+            or absolute_returns[5] < policy.min_abs_return_5m
+            or absolute_returns[10] < policy.min_abs_return_10m
+            or absolute_returns[15] < policy.min_abs_return_15m
             or primary.return_vol_strength < policy.return_vol_strength
             or float(primary.directional_efficiency) < policy.directional_efficiency
             or float(primary.progressive_close_ratio) < policy.progressive_close_ratio

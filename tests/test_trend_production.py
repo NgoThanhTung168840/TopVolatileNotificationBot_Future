@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -8,17 +9,56 @@ import pytest
 from top_futures_notification_bot.config import Settings
 from top_futures_notification_bot.service import compose_service
 from top_futures_notification_bot.telegram import DeliveryResult
+from top_futures_notification_bot.trend_features import (
+    TrendCandle,
+    TrendFeatureEvaluation,
+    evaluate_trend_features,
+)
 from top_futures_notification_bot.trend_production import (
+    FrozenTrendEvaluator,
     load_frozen_trend_artifact,
     trend_artifact_sha256,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACT = ROOT / "config" / "trend-production-policy-v1.json"
+ARTIFACT = ROOT / "config" / "trend-production-policy-v2.json"
 
 
 def artifact_digest(path: Path = ARTIFACT) -> str:
     return trend_artifact_sha256(json.loads(path.read_text(encoding="utf-8")))
+
+
+def feature_series(move: Decimal) -> TrendFeatureEvaluation:
+    candles: list[TrendCandle] = []
+    previous = Decimal("100")
+    for index in range(75):
+        close = (
+            Decimal("100")
+            if index < 60
+            else Decimal("100") * (Decimal(1) + move * Decimal(index - 59) / Decimal(15))
+        )
+        opened = index * 60_000
+        candles.append(
+            TrendCandle(
+                symbol="ABCUSDT",
+                open_time_ms=opened,
+                close_time_ms=opened + 59_999,
+                open=previous,
+                high=max(previous, close),
+                low=min(previous, close),
+                close=close,
+                quote_volume=Decimal("100000"),
+                trade_count=100,
+                is_closed=True,
+                source_event_time_ms=opened + 59_999,
+            )
+        )
+        previous = close
+    return evaluate_trend_features(
+        candles,
+        evaluation_time_ms=candles[-1].close_time_ms + 1,
+        tick_size=Decimal("0.001"),
+    )
 
 
 class StubDelivery:
@@ -33,8 +73,22 @@ def test_checked_in_trend_artifact_is_authenticated_and_complete() -> None:
     policy = load_frozen_trend_artifact(str(ARTIFACT), digest)
 
     assert policy.sha256 == digest
-    assert policy.lifecycle.score_threshold == 60
+    assert policy.lifecycle.score_threshold == 65
     assert policy.detector.return_vol_strength == 3
+    assert policy.detector.min_abs_return_5m == 0.02
+    assert policy.detector.min_abs_return_10m == 0.035
+    assert policy.detector.min_abs_return_15m == 0.05
+
+
+def test_strong_move_policy_rejects_mild_move_and_accepts_large_aligned_move() -> None:
+    artifact = load_frozen_trend_artifact(str(ARTIFACT), artifact_digest())
+    evaluator = FrozenTrendEvaluator(artifact, tick_sizes={"ABCUSDT": Decimal("0.001")})
+
+    mild = evaluator.score(feature_series(Decimal("0.01")), None)
+    strong = evaluator.score(feature_series(Decimal("0.10")), None)
+
+    assert mild.score == 0
+    assert strong.score >= artifact.lifecycle.score_threshold
 
 
 def test_example_environment_pins_checked_in_artifact_hash() -> None:

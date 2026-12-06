@@ -63,9 +63,13 @@ Fixture smoke: `python scripts/release_smoke.py`. Live public smoke:
 ## Trend Alert
 
 Trend Alert dùng nến 1 phút đã đóng, warm-up 75 nến và quét REST-first sau mỗi mốc phút. Policy
-được khóa tại `config/trend-production-policy-v1.json`; runtime chỉ khởi động khi SHA-256 trong
+được khóa tại `config/trend-production-policy-v2.json`; runtime chỉ khởi động khi SHA-256 trong
 cấu hình khớp tuyệt đối. Baseline đầu được chủ dự án duyệt từ owner-reference v2; đây là chế độ
 vận hành có giám sát, không phải cam kết precision/recall thống kê trên toàn thị trường.
+
+Policy v2 là **strong-move-only**: Return tuyệt đối tối thiểu lần lượt là 2%/3.5%/5% trên
+5m/10m/15m, cả ba cửa sổ phải cùng chiều, pullback tối đa 45% biên độ ròng và một nến đơn không
+được đóng góp quá 75%. Vì vậy các nhịp nhẹ hoặc chỉ tăng/giảm đều sẽ không tạo Trend Alert.
 
 Để bật cùng Telegram, giữ hai dòng artifact trong `.env.example`, sau đó đặt:
 

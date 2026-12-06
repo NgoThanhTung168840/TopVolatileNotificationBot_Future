@@ -16,7 +16,7 @@ observationally inert; shadow mode evolves lifecycle state without REST or Teleg
 
 Chủ dự án đã duyệt ngày 2026-12-06 cho phép dùng bộ owner-reference v2 làm acceptance
 baseline ban đầu và bổ sung regression case trong quá trình vận hành. Artifact
-`config/trend-production-policy-v1.json` vì vậy là **owner-baseline GO**, không phải tuyên bố
+`config/trend-production-policy-v2.json` vì vậy là **owner-baseline GO**, không phải tuyên bố
 đã đạt precision/recall thống kê trên corpus lớn. Artifact chứa đầy đủ detector, lifecycle,
 execution gates, approval basis và được xác thực bằng SHA-256 trước khi composition.
 
@@ -33,6 +33,14 @@ tuyên bố metric thống kê; owner-baseline GO chỉ cho phép vận hành c�
 
 Dependency injection vẫn được giữ cho test, nhưng production mặc định chỉ nhận evaluator được dựng
 từ artifact đã xác thực.
+
+### Strong-move-only v2
+
+Theo phản hồi vận hành ngày 2026-12-06, relative-volatility score đơn thuần quá nhạy trong regime
+MAD thấp. Policy v2 thêm hard gate Return tuyệt đối 5m/10m/15m tương ứng 2%/3.5%/5%, bắt buộc cả
+ba cửa sổ cùng chiều. Pullback vẫn được chấp nhận khi không vượt 45% biên độ ròng; single-candle
+contribution tối đa 75%. Gate tuyệt đối chạy trước score tương đối nên biến động nhỏ không thể đạt
+trend chỉ vì baseline volatility thấp.
 
 ## Executable checks
 

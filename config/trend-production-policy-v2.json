@@ -1,0 +1,33 @@
+{
+  "schema_version": "trend-production-policy-v2",
+  "production_decision": "GO",
+  "approval_basis": "owner-acceptance-baseline-v2",
+  "scope": "Binance USD-M USDT perpetual TRADING; closed 1m candles; strong moves only",
+  "limitations": "Suppresses mild and merely steady moves; operational misses and false positives become versioned regression cases.",
+  "lifecycle": {
+    "confirmation_evaluations": 2,
+    "acceleration_evaluations": 2,
+    "weakening_evaluations": 2,
+    "ending_evaluations": 3,
+    "rearm_evaluations": 5,
+    "score_threshold": 65,
+    "acceleration_threshold": 85,
+    "weakening_threshold": 45
+  },
+  "detector": {
+    "return_vol_strength": 3.0,
+    "min_abs_return_5m": 0.02,
+    "min_abs_return_10m": 0.035,
+    "min_abs_return_15m": 0.05,
+    "directional_efficiency": 0.55,
+    "progressive_close_ratio": 0.6,
+    "regression_fit": 0.55,
+    "structure": 0.5,
+    "max_pullback_ratio": 0.45,
+    "max_single_candle_contribution": 0.75,
+    "max_spread_bps": 5.0,
+    "max_last_mark_bps": 20.0,
+    "max_execution_age_ms": 5000,
+    "min_top_book_notional": 0.0
+  }
+}
