@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from .logging_utils import redact_text
 from .scoring import ScoredCandidate
-from .selection import CandleContext, MarketContext
+from .selection import MarketContext
 from .state import ProjectedRank
 
 TELEGRAM_LIMIT = 4096
@@ -60,37 +60,14 @@ def _d(value: Decimal, places: int = 2, *, sign: bool = False) -> str:
     return f"+{rendered}" if sign and value > 0 else rendered
 
 
-def _compact(value: Decimal) -> str:
-    if abs(value) >= 1_000_000:
-        return f"{value / Decimal(1_000_000):.2f}M"
-    if abs(value) >= 1_000:
-        return f"{value / Decimal(1_000):.2f}K"
-    return f"{value:.2f}"
-
-
 def _header(report: Report) -> str:
     if not 1 <= len(report.candidates) <= 3 or len(report.candidates) != len(report.states):
         raise ValueError("normal report requires matching one to three candidates and states")
-    breadth = report.context.breadth
-    median = "N/A" if breadth.median_swing_5m is None else f"{_d(breadth.median_swing_5m)}%"
-
-    def market_line(label: str, context: CandleContext | None) -> str:
-        return (
-            f"{label} Return 5m: "
-            f"{'N/A' if context is None else _d(context.return_5m, sign=True) + '%'} | "
-            f"Swing 5m: {'N/A' if context is None else _d(context.swing_5m) + '%'} | "
-            f"RVOL: {'N/A' if context is None else _d(context.rvol) + 'x'}"
-        )
-
     as_of_text = html.escape(report.as_of.strftime("%Y-%m-%d %H:%M %Z"))
     return (
-        f"<b>USDⓈ-M Futures Opportunities</b> | as_of {as_of_text}\n"
-        "Quan sát dữ liệu, không phải khuyến nghị giao dịch.\n"
-        f"Batch: SUCCESS | Universe: {report.universe_count} | Eligible: {report.eligible_count}\n"
-        f"{market_line('BTC', report.context.btc)}\n"
-        f"{market_line('ETH', report.context.eth)}\n"
-        f"Tăng/Giảm/Đi ngang: {breadth.up}/{breadth.down}/{breadth.flat} | "
-        f"Median Swing: {median} | RVOL &gt; 2x: {breadth.rvol_above_two}"
+        f"<b>📊 TOP ALTCOIN FUTURES</b> · {as_of_text}\n"
+        f"Universe {report.universe_count} · Eligible {report.eligible_count}\n"
+        "Quan sát dữ liệu, không phải khuyến nghị giao dịch."
     )
 
 
@@ -99,23 +76,28 @@ def _candidate(candidate: ScoredCandidate, state: ProjectedRank, as_of: datetime
     if state.symbol != symbol or not _SYMBOL.fullmatch(symbol):
         raise ValueError("candidate symbol/state mismatch or invalid symbol")
     p, m = candidate.preliminary, candidate.preliminary.metrics
-    age = max(0, int(as_of.timestamp() * 1000) - candidate.premium.exchange_time_ms) // 1000
+    next_funding = (
+        "N/A"
+        if candidate.premium.next_funding_time_ms <= 0
+        else datetime.fromtimestamp(
+            candidate.premium.next_funding_time_ms / 1000,
+            tz=as_of.tzinfo,
+        ).strftime("%H:%M")
+    )
     safe_symbol = html.escape(symbol, quote=True)
+    direction_icon = "🟢" if m.return_5m >= 0 else "🔴"
     return (
-        f"<b>#{state.rank} {safe_symbol}</b> · Score {_d(candidate.opportunity_score)} · "
-        f"Swing Rank #{p.swing_rank} · {state.movement.value} ×{state.streak}\n"  # noqa: RUF001
-        f"Swing 1m/5m/15m: {_d(m.swing_1m)}% / {_d(m.swing_5m)}% / {_d(m.swing_15m)}% | "
-        f"Return 5m: {_d(m.return_5m, sign=True)}%\n"
-        f"Position 5m: {_d(m.position_5m)}% | Vol 5m: {_compact(m.volume_5m)} USDT | "
-        f"RVOL: {_d(m.rvol)}x\n"
-        f"Trades: {m.trade_count_5m:,} | Activity: {_d(m.activity_ratio)}x | "
-        f"Spread: {_d(p.book.spread_bps)} bps | "
-        f"Top book: {_compact(p.book.top_book_notional)} USDT\n"
-        f"OI 5m: {_d(candidate.open_interest.change_percent, sign=True)}% | "
-        f"Funding: {_d(candidate.premium.funding_rate_percent, 4, sign=True)}% | "
-        f"Basis: {_d(candidate.premium.basis_percent, 3, sign=True)}%\n"
-        f"Last: {_d(m.last_price, 8)} | Mark: {_d(candidate.premium.mark_price, 8)} | "
-        f"Data age: {age}s\n"
+        f"<b>#{state.rank} {safe_symbol}</b> {direction_icon} · "
+        f"Score {_d(candidate.opportunity_score)} "
+        f"· {state.movement.value} x{state.streak}\n"
+        f"Swing 1/5/15m {_d(m.swing_1m)}% / {_d(m.swing_5m)}% / {_d(m.swing_15m)}% "
+        f"· Ret 5m {_d(m.return_5m, sign=True)}%\n"
+        f"RVOL {_d(m.rvol)}x · Activity {_d(m.activity_ratio)}x · "
+        f"OI {_d(candidate.open_interest.change_percent, sign=True)}%\n"
+        f"Funding {_d(candidate.premium.funding_rate_percent, 4, sign=True)}% / "
+        f"{candidate.premium.funding_interval_hours}h · Next {next_funding} · "
+        f"Spread {_d(p.book.spread_bps)} bps\n"
+        f"Price {_d(m.last_price, 8)} · "
         f'<a href="https://www.binance.com/en/futures/{safe_symbol}">Binance Futures</a>'
     )
 
@@ -159,7 +141,7 @@ def render_heartbeat(
 ) -> tuple[str, ...]:
     as_of_text = html.escape(as_of.strftime("%Y-%m-%d %H:%M %Z"))
     return (
-        f"<b>USDⓈ-M Futures heartbeat</b> | as_of {as_of_text}\n"
+        f"<b>ALTCOIN FUTURES heartbeat</b> | as_of {as_of_text}\n"
         "Batch thành công; không có ứng viên đủ tiêu chuẩn.\n"
         f"Universe: {universe_count} | Eligible: {eligible_count}\n"
         "Quan sát dữ liệu, không phải khuyến nghị giao dịch.",

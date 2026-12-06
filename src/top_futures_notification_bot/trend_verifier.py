@@ -45,6 +45,9 @@ class TrendExecutionEvidence:
     spread_bps: float
     top_book_notional: float
     age_ms: int
+    funding_rate_percent: float = 0.0
+    funding_interval_hours: int = 8
+    next_funding_time_ms: int = 0
 
 
 @dataclass(frozen=True, slots=True)

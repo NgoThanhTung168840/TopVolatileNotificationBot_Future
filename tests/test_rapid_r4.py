@@ -385,7 +385,7 @@ class PeriodicProductionTransport:
                     ],
                     "symbols": [
                         {
-                            "symbol": "BTCUSDT",
+                            "symbol": "SOLUSDT",
                             "quoteAsset": "USDT",
                             "contractType": "PERPETUAL",
                             "status": "TRADING",
@@ -397,7 +397,7 @@ class PeriodicProductionTransport:
             return HttpResponse(
                 200,
                 headers,
-                [{"symbol": "BTCUSDT", "quoteVolume": "100000000", "closeTime": now}],
+                [{"symbol": "SOLUSDT", "quoteVolume": "100000000", "closeTime": now}],
             )
         if path == "/fapi/v1/klines":
             assert params is not None
@@ -430,7 +430,7 @@ class PeriodicProductionTransport:
                 headers,
                 [
                     {
-                        "symbol": "BTCUSDT",
+                        "symbol": "SOLUSDT",
                         "bidPrice": "100.49",
                         "bidQty": "1000",
                         "askPrice": "100.51",
@@ -445,7 +445,7 @@ class PeriodicProductionTransport:
                 headers,
                 [
                     {
-                        "symbol": "BTCUSDT",
+                        "symbol": "SOLUSDT",
                         "markPrice": "100.5",
                         "indexPrice": "100.4",
                         "lastFundingRate": "0.0001",
@@ -453,6 +453,8 @@ class PeriodicProductionTransport:
                     }
                 ],
             )
+        if path == "/fapi/v1/fundingInfo":
+            return HttpResponse(200, headers, [])
         if path == "/futures/data/openInterestHist":
             assert params is not None
             as_of = int(params["endTime"])
@@ -461,12 +463,12 @@ class PeriodicProductionTransport:
                 headers,
                 [
                     {
-                        "symbol": "BTCUSDT",
+                        "symbol": "SOLUSDT",
                         "sumOpenInterestValue": "1000000",
                         "timestamp": as_of - 300_000,
                     },
                     {
-                        "symbol": "BTCUSDT",
+                        "symbol": "SOLUSDT",
                         "sumOpenInterestValue": "1010000",
                         "timestamp": as_of,
                     },

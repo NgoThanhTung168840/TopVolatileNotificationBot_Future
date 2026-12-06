@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .binance_http import BatchDeadline, BinanceHttpClient
+from .premium import parse_funding_intervals
 from .rapid_alerting import ResourceArbiter
 from .trend_features import TrendCandle
 from .trend_runtime import TrendRuntime
@@ -33,6 +34,9 @@ class TrendMarketData:
         self.concurrency = max(1, min(concurrency, 8))
         self.universe: set[str] = set()
         self.tick_sizes: dict[str, Decimal] = {}
+        self.funding_intervals: dict[str, int] = {}
+        self._funding_refresh_ms = 0
+        self._funding_lock = asyncio.Lock()
 
     async def refresh_universe(self) -> None:
         payload = await self.client.get_json(
@@ -73,6 +77,8 @@ class TrendMarketData:
                 continue
             if not tick.is_finite() or tick <= 0:
                 continue
+            if symbol in {"BTCUSDT", "ETHUSDT"}:
+                continue
             universe.add(symbol)
             ticks[symbol] = tick
         if not universe:
@@ -93,6 +99,18 @@ class TrendMarketData:
         return _parse_klines(symbol, payload, evaluation_time_ms=evaluation_time_ms)
 
     async def execution(self, symbol: str) -> TrendExecutionEvidence:
+        if self.now_ms() - self._funding_refresh_ms >= 30 * MINUTE_MS:
+            async with self._funding_lock:
+                if self.now_ms() - self._funding_refresh_ms >= 30 * MINUTE_MS:
+                    funding_payload = await self.client.get_json(
+                        "/fapi/v1/fundingInfo",
+                        documented_weight=0,
+                        params=None,
+                        deadline=BatchDeadline.after(8),
+                    )
+                    self.funding_intervals.clear()
+                    self.funding_intervals.update(parse_funding_intervals(funding_payload))
+                    self._funding_refresh_ms = self.now_ms()
         deadline = BatchDeadline.after(8)
         book, premium = await asyncio.gather(
             self.client.get_json(
@@ -113,6 +131,8 @@ class TrendMarketData:
         bid, ask = float(book["bidPrice"]), float(book["askPrice"])
         bid_qty, ask_qty = float(book["bidQty"]), float(book["askQty"])
         mark = float(premium["markPrice"])
+        funding_rate = float(premium["lastFundingRate"]) * 100
+        next_funding = int(premium["nextFundingTime"])
         last = (bid + ask) / 2
         event_time = max(int(book.get("time", 0)), int(premium.get("time", 0)))
         return TrendExecutionEvidence(
@@ -123,6 +143,9 @@ class TrendMarketData:
             spread_bps=(ask - bid) / last * 10_000,
             top_book_notional=min(bid * bid_qty, ask * ask_qty),
             age_ms=max(0, self.now_ms() - event_time),
+            funding_rate_percent=funding_rate,
+            funding_interval_hours=self.funding_intervals.get(symbol, 8),
+            next_funding_time_ms=next_funding,
         )
 
 

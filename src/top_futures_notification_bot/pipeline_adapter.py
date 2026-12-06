@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -17,7 +18,7 @@ from .klines import Candle, KlineCollector
 from .liquidity import LiquidityGateResult, parse_and_filter_tickers
 from .open_interest import OpenInterestChange, collect_open_interest_changes
 from .orchestration import PipelineSnapshot
-from .premium import PremiumGateResult, parse_and_gate_premiums
+from .premium import PremiumGateResult, parse_and_gate_premiums, parse_funding_intervals
 from .scoring import assemble_enriched_candidates, rank_final_candidates, score_enriched_candidates
 from .selection import UniverseCandidate, build_market_context, score_universe, select_preliminary
 from .universe import ExchangeInfoCache, ExchangeSnapshot, parse_exchange_info
@@ -84,7 +85,13 @@ class ConcretePipelineAdapter:
         if core.as_of_ms != as_of_ms:
             raise ContractError("B01 finalized as_of differs from scheduled as_of")
         exchange_symbols = frozenset(core.exchange.symbols)
-        ticker_symbols = tuple(sorted(core.tickers.eligible))
+        ticker_symbols = tuple(
+            sorted(
+                symbol
+                for symbol in core.tickers.eligible
+                if symbol not in {"BTCUSDT", "ETHUSDT"}
+            )
+        )
         if not set(ticker_symbols).issubset(exchange_symbols):
             raise ContractError("ticker stage contains symbol outside exchange universe")
         if not ticker_symbols:
@@ -203,6 +210,9 @@ class ProductionPipelineSources:
         self._settings, self._now_ms = settings, now_ms
         self._max_clock_skew_ms = max_clock_skew_ms
         self._on_universe = on_universe
+        self._funding_intervals: Mapping[str, int] = {}
+        self._funding_intervals_refresh_ms = 0
+        self._funding_intervals_lock = asyncio.Lock()
         self._klines = KlineCollector(
             client=client,
             concurrency=settings.http_concurrency,
@@ -270,12 +280,26 @@ class ProductionPipelineSources:
         payload = await self._client.get_json(
             "/fapi/v1/premiumIndex", documented_weight=10, params=None, deadline=deadline
         )
+        await self._refresh_funding_intervals(deadline)
         return parse_and_gate_premiums(
             payload,
             symbols=symbols,
             reference_time_ms=self._now_ms(),
             maximum_age_ms=self._settings.market_snapshot_max_age_seconds * 1_000,
+            funding_intervals=self._funding_intervals,
         )
+
+    async def _refresh_funding_intervals(self, deadline: BatchDeadline) -> None:
+        if self._now_ms() - self._funding_intervals_refresh_ms < 30 * 60_000:
+            return
+        async with self._funding_intervals_lock:
+            if self._now_ms() - self._funding_intervals_refresh_ms < 30 * 60_000:
+                return
+            payload = await self._client.get_json(
+                "/fapi/v1/fundingInfo", documented_weight=0, params=None, deadline=deadline
+            )
+            self._funding_intervals = parse_funding_intervals(payload)
+            self._funding_intervals_refresh_ms = self._now_ms()
 
     async def open_interest(
         self,

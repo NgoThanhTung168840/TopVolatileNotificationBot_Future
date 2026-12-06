@@ -23,7 +23,18 @@ def verification(
         symbol, direction, EVALUATION, 1, 80, HASH, START + 74 * 60_000, CLOSE, True
     )
     score = TrendScoreResult(direction, 80, None, ())
-    execution = TrendExecutionEvidence(last, 100, 99.99, 100.01, 2, 100_000, 123)
+    execution = TrendExecutionEvidence(
+        last,
+        100,
+        99.99,
+        100.01,
+        2,
+        100_000,
+        123,
+        0.0125,
+        4,
+        EVALUATION + 3_600_000,
+    )
     return TrendVerification(candidate, features, score, execution, EVALUATION)
 
 
@@ -36,11 +47,14 @@ def test_renderer_golden_direction_and_required_fields(
     text = render_trend_alert(verification(direction))[0]
     assert label in text
     for field in (
-        "Progressive close",
-        "RVOL/Activity",
-        "Age: 123 ms",
-        "ICT:",
-        "UTC:",
+        "ALTCOIN",
+        "5m/10m/15m",
+        "RVOL",
+        "Activity",
+        "Funding +0.0125% / 4h",
+        "Spread 2.00 bps",
+        "NEW · confirmed",
+        "ICT",
         "không phải khuyến nghị giao dịch",
     ):
         assert field in text

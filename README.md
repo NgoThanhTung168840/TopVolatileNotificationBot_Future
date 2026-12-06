@@ -85,7 +85,7 @@ Mọi cảnh báo sai/bỏ sót thực tế phải được bổ sung thành reg
 Live smoke chỉ đọc, không Telegram và không đặt lệnh:
 
 ```powershell
-python scripts/trend_live_smoke.py --symbol BTCUSDT
+python scripts/trend_live_smoke.py --symbol SOLUSDT
 ```
 
 ## Quality gates

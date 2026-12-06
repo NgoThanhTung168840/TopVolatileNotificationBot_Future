@@ -11,9 +11,14 @@ from top_futures_notification_bot.binance_http import (
     IpBanCircuit,
 )
 from top_futures_notification_bot.domain import ReasonCode
-from top_futures_notification_bot.premium import fetch_and_gate_premiums, parse_and_gate_premiums
+from top_futures_notification_bot.premium import (
+    fetch_and_gate_premiums,
+    parse_and_gate_premiums,
+    parse_funding_intervals,
+)
 from top_futures_notification_bot.weight import RequestWeightGovernor
 
+from .helpers import load_json
 from .test_binance_http import FakeTransport, MutableClock
 
 NOW = 1_796_259_900_000
@@ -50,6 +55,7 @@ class PremiumTests(unittest.TestCase):
         good = result.eligible["GOOD"]
         self.assertEqual(good.funding_rate_percent, Decimal("0.0100"))
         self.assertEqual(good.basis_percent, Decimal("1.00"))
+        self.assertEqual(good.funding_interval_hours, 8)
         self.assertEqual(result.rejected["STALE"], ReasonCode.STALE_PREMIUM)
         self.assertEqual(result.rejected["MISSING"], ReasonCode.MISSING_PREMIUM)
         for symbol in ("MARKZERO", "INDEXZERO", "BADFUND"):
@@ -74,6 +80,19 @@ class PremiumTests(unittest.TestCase):
             parse_and_gate_premiums({}, symbols=set(), reference_time_ms=NOW, maximum_age_ms=0)
         with self.assertRaises(ValueError):
             parse_and_gate_premiums([], symbols=set(), reference_time_ms=NOW, maximum_age_ms=-1)
+
+    def test_funding_interval_override_and_contract(self) -> None:
+        intervals = parse_funding_intervals(load_json("binance/funding_info/success.json"))
+        result = parse_and_gate_premiums(
+            [premium("SOLUSDT")],
+            symbols={"SOLUSDT"},
+            reference_time_ms=NOW,
+            maximum_age_ms=15_000,
+            funding_intervals=intervals,
+        )
+        self.assertEqual(result.eligible["SOLUSDT"].funding_interval_hours, 4)
+        with self.assertRaises(ContractError):
+            parse_funding_intervals([{"symbol": "BTCUSDT", "fundingIntervalHours": 0}])
 
 
 class PremiumFetchTests(unittest.IsolatedAsyncioTestCase):

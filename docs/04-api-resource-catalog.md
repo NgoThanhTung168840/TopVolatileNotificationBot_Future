@@ -4,7 +4,7 @@
 
 Tài liệu này là catalog tài nguyên bên ngoài cần cho implementation. Nó không thay thế tài liệu nhà cung cấp. Khi tài liệu cục bộ mâu thuẫn với tài liệu chính thức hiện hành, phải dừng triển khai, ghi nhận thay đổi và cập nhật contract/golden fixtures trước.
 
-Ngày xác minh: **2026-12-03**. Thị trường: **Binance USDⓈ-M Futures**. Base URL production: `https://fapi.binance.com`.
+Ngày xác minh: **2026-12-06**. Thị trường: **Binance USDⓈ-M Futures**. Base URL production: `https://fapi.binance.com`.
 
 ## 2. Nguồn sự thật
 
@@ -29,6 +29,7 @@ Không dùng blog, SDK không chính thức hoặc tài liệu Spot để suy ra
 | B05 | `GET /fapi/v1/ticker/bookTicker` | Không truyền `symbol` | `symbol`, `bidPrice`, `bidQty`, `askPrice`, `askQty`, `time` | 5 | Mỗi batch |
 | B06 | `GET /fapi/v1/premiumIndex` | Không truyền `symbol` | `symbol`, `markPrice`, `indexPrice`, `lastFundingRate`, `nextFundingTime`, `time` | 10 | Mỗi batch |
 | B07 | `GET /futures/data/openInterestHist` | `symbol`, `period=5m`, `startTime`, `endTime`, `limit` | `symbol`, `sumOpenInterestValue`, `timestamp` | 0/symbol | Tối đa 20 symbol/batch |
+| B08 | `GET /fapi/v1/fundingInfo` | Không | `symbol`, `fundingIntervalHours` | 0 | Cache 30 phút; symbol vắng mặt dùng chu kỳ chuẩn 8h |
 
 Weight phải được xác minh lại trước mỗi release. Binance ghi rõ header `X-MBX-USED-WEIGHT-1M` của all-symbol bookTicker không chính xác; budget endpoint này phải dùng weight trong tài liệu chính thức.
 

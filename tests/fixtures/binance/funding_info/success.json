@@ -1,0 +1,9 @@
+[
+  {
+    "symbol": "SOLUSDT",
+    "adjustedFundingRateCap": "0.02500000",
+    "adjustedFundingRateFloor": "-0.02500000",
+    "fundingIntervalHours": 4,
+    "disclaimer": false
+  }
+]

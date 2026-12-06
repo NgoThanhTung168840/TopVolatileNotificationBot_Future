@@ -19,6 +19,7 @@ ALLOWED_BINANCE_PATHS = frozenset(
         "/fapi/v1/klines",
         "/fapi/v1/ticker/bookTicker",
         "/fapi/v1/premiumIndex",
+        "/fapi/v1/fundingInfo",
         "/futures/data/openInterestHist",
     }
 )

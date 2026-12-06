@@ -127,17 +127,19 @@ class ConcretePipelineTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_stage_order_join_isolation_and_final_context(self) -> None:
-        sources = Sources(("BTCUSDT", "ETHUSDT", "XUSDT", *(f"S{i}USDT" for i in range(7))))
+        sources = Sources(("BTCUSDT", "ETHUSDT", "XUSDT", *(f"S{i}USDT" for i in range(9))))
         sources.fail_kline.add("XUSDT")
-        sources.reject_premium.add("ETHUSDT")
+        sources.reject_premium.add("S8USDT")
         result = await self.adapter(sources).build(
             as_of_ms=AS_OF_MS, deadline=BatchDeadline.after(10)
         )
         self.assertEqual(sources.stages, ["core", "klines", "books", "premiums", "oi"])
-        self.assertEqual([candidate.symbol for candidate in result.candidates], ["BTCUSDT"])
+        candidate_symbols = {candidate.symbol for candidate in result.candidates}
+        self.assertTrue(candidate_symbols)
+        self.assertFalse(candidate_symbols.intersection({"BTCUSDT", "ETHUSDT"}))
         self.assertEqual((result.kline_attempted, result.kline_successful), (10, 9))
-        self.assertIsNotNone(result.context.btc)
-        self.assertIsNotNone(result.context.eth)
+        self.assertIsNone(result.context.btc)
+        self.assertIsNone(result.context.eth)
         self.assertNotIn("XUSDT", {candidate.symbol for candidate in result.candidates})
 
     async def test_coverage_gate_stops_before_book_at_89_and_continues_at_90(self) -> None:

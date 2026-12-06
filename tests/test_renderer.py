@@ -48,22 +48,25 @@ class RendererTests(unittest.TestCase):
             render_report(self.report(0))
         for count in range(1, 4):
             text = "".join(render_report(self.report(count)))
-            self.assertIn("BTC Return 5m: -0.42% | Swing 5m: 1.25% | RVOL: 2.70x", text)
-            self.assertIn("ETH Return 5m: N/A | Swing 5m: N/A | RVOL: N/A", text)
+            self.assertIn("TOP ALTCOIN FUTURES", text)
+            self.assertNotIn("BTC Return", text)
+            self.assertNotIn("ETH Return", text)
             for required in (
-                "Swing 1m/5m/15m",
-                "Position 5m",
-                "Trades:",
-                "OI 5m:",
-                "Funding:",
-                "Basis:",
-                "Last:",
-                "Mark:",
-                "Swing Rank",
+                "Swing 1/5/15m",
+                "Ret 5m",
+                "RVOL",
+                "Activity",
+                "OI",
+                "Funding",
+                "/ 8h",
+                "Spread",
+                "Price",
                 "Binance Futures",
                 "không phải khuyến nghị",
             ):
                 self.assertIn(required, text)
+            for removed in ("Position 5m", "Trades:", "Basis:", "Mark:", "Top book:"):
+                self.assertNotIn(removed, text)
             self.assertEqual(text.count("Binance Futures"), count)
 
     def test_d6_tg_02_escape_unicode_and_admin_distinction(self) -> None:

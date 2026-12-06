@@ -22,6 +22,8 @@ class PremiumSnapshot:
     funding_rate_percent: Decimal
     basis_percent: Decimal
     exchange_time_ms: int
+    next_funding_time_ms: int = 0
+    funding_interval_hours: int = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +38,7 @@ def parse_and_gate_premiums(
     symbols: Iterable[str],
     reference_time_ms: int,
     maximum_age_ms: int,
+    funding_intervals: Mapping[str, int] | None = None,
 ) -> PremiumGateResult:
     if maximum_age_ms < 0:
         raise ValueError("premium maximum age must be non-negative")
@@ -59,6 +62,12 @@ def parse_and_gate_premiums(
             index = parse_decimal(raw.get("indexPrice"), field_name="indexPrice")
             funding = parse_decimal(raw.get("lastFundingRate"), field_name="lastFundingRate")
             timestamp = parse_timestamp_ms(raw.get("time"), field_name="premium.time")
+            next_raw = raw.get("nextFundingTime")
+            next_funding = (
+                0
+                if next_raw is None
+                else parse_timestamp_ms(next_raw, field_name="premium.nextFundingTime")
+            )
         except DomainValidationError:
             rejected[symbol] = ReasonCode.INVALID_MARK_OR_INDEX
             continue
@@ -76,10 +85,35 @@ def parse_and_gate_premiums(
             funding * HUNDRED,
             (mark - index) / index * HUNDRED,
             timestamp,
+            next_funding,
+            (funding_intervals or {}).get(symbol, 8),
         )
     for symbol in wanted.difference(seen):
         rejected[symbol] = ReasonCode.MISSING_PREMIUM
     return PremiumGateResult(MappingProxyType(eligible), MappingProxyType(rejected))
+
+
+def parse_funding_intervals(payload: Any) -> Mapping[str, int]:
+    """Parse Binance interval overrides; symbols absent from this feed use 8h."""
+
+    if not isinstance(payload, list):
+        raise ContractError("fundingInfo response must be an array")
+    result: dict[str, int] = {}
+    for raw in payload:
+        if not isinstance(raw, dict):
+            raise ContractError("fundingInfo record must be an object")
+        symbol, interval = raw.get("symbol"), raw.get("fundingIntervalHours")
+        if (
+            not isinstance(symbol, str)
+            or not symbol.isupper()
+            or isinstance(interval, bool)
+            or not isinstance(interval, int)
+            or not 1 <= interval <= 24
+            or symbol in result
+        ):
+            raise ContractError("fundingInfo record is invalid")
+        result[symbol] = interval
+    return MappingProxyType(result)
 
 
 async def fetch_and_gate_premiums(

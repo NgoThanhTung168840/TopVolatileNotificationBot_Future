@@ -73,7 +73,7 @@ def main() -> int:
         type=Path,
         default=Path("config/trend-production-policy-v1.json"),
     )
-    parser.add_argument("--symbol", default="BTCUSDT")
+    parser.add_argument("--symbol", default="SOLUSDT")
     args = parser.parse_args()
     print(json.dumps(asyncio.run(smoke(args.artifact, args.symbol)), sort_keys=True))
     return 0

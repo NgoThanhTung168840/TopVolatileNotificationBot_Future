@@ -35,21 +35,24 @@ def render_trend_alert(
     windows = {window.minutes: window for window in item.features.windows}
     instant = datetime.fromtimestamp(item.verified_at_ms / 1000, UTC)
     local = instant.astimezone(ZoneInfo(timezone))
+    next_funding = (
+        "N/A"
+        if item.execution.next_funding_time_ms <= 0
+        else datetime.fromtimestamp(item.execution.next_funding_time_ms / 1000, UTC)
+        .astimezone(ZoneInfo(timezone))
+        .strftime("%H:%M")
+    )
     url = f"https://www.binance.com/en/futures/{symbol}"
     text = (
-        "<b>XU HƯỚNG NGẮN HẠN ĐƯỢC XÁC NHẬN</b>\n"
-        f"<b>{html.escape(symbol)}</b> · {direction} · CONFIRMED\n"
-        f"Trend Score: <b>{item.score.score:.1f}</b>\n"
-        f"Return 5m/10m/15m: {windows[5].net_log_return * 100:+.2f}% / "
+        f"<b>🚨 ALTCOIN {direction} MẠNH</b>\n\n"
+        f"<b>{html.escape(symbol)}</b> · Score {item.score.score:.0f}\n"
+        f"5m/10m/15m: {windows[5].net_log_return * 100:+.2f}% / "
         f"{windows[10].net_log_return * 100:+.2f}% / {windows[15].net_log_return * 100:+.2f}%\n"
-        f"Slope strength: {windows[5].slope_strength:.2f} · Efficiency: "
-        f"{float(windows[5].directional_efficiency):.2f}\n"
-        f"Progressive close: {float(windows[5].progressive_close_ratio):.2f} · "
-        f"RVOL/Activity: {_optional(windows[5].rvol)} / "
-        f"{_optional(windows[5].activity_ratio)}\n"
-        f"Last/Mark: {item.execution.last_price:.8g} / {item.execution.mark_price:.8g} · "
-        f"Spread: {item.execution.spread_bps:.2f} bps · Age: {item.execution.age_ms} ms\n"
-        f"ICT: {local:%Y-%m-%d %H:%M:%S} · UTC: {instant:%Y-%m-%d %H:%M:%S}\n"
+        f"RVOL {_optional(windows[5].rvol)} · Activity {_optional(windows[5].activity_ratio)}\n"
+        f"Funding {item.execution.funding_rate_percent:+.4f}% / "
+        f"{item.execution.funding_interval_hours}h · Next {next_funding} ICT\n"
+        f"Spread {item.execution.spread_bps:.2f} bps · Price {item.execution.last_price:.8g}\n"
+        f"NEW · confirmed · {local:%H:%M:%S} ICT\n"
         f'<a href="{url}">Binance Futures</a>\n'
         "Thông tin quan sát thị trường, không phải khuyến nghị giao dịch."
     )
@@ -62,7 +65,7 @@ def render_trend_alert(
 
 
 def _optional(value: Decimal | None) -> str:
-    return "N/A" if value is None else f"{float(value):.2f}"
+    return "N/A" if value is None else f"{float(value):.2f}x"
 
 
 async def deliver_trend_alert(

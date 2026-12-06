@@ -60,7 +60,7 @@ Ký hiệu `O/H/L/C` là OHLC; `QV` là quote asset volume; `N` là number of tr
 | Ask Notional | `askPrice × askQty`. |
 | Top-book Notional | `min(Bid Notional, Ask Notional)`; snapshot tức thời, không phải full depth. |
 | OI Change 5m | `(sumOpenInterestValue(as_of) - sumOpenInterestValue(as_of-5m)) / sumOpenInterestValue(as_of-5m) × 100`. |
-| Funding Rate | `lastFundingRate × 100`, lấy từ premiumIndex. |
+| Funding Rate | `lastFundingRate × 100`, lấy từ premiumIndex; hiển thị cùng chu kỳ funding và giờ funding kế tiếp. Chu kỳ mặc định 8h, override bằng `fundingIntervalHours` từ fundingInfo khi Binance công bố điều chỉnh. |
 | Basis | `(markPrice - indexPrice) / indexPrice × 100`. |
 | Last Price | Close của candle 1m cuối đã đóng trước `as_of`. |
 | Mark Price | `markPrice` snapshot từ premiumIndex, kèm source timestamp/age. |
@@ -130,16 +130,9 @@ OI là component bắt buộc: candidate thiếu/stale OI bị loại với reas
 
 BookTicker và premiumIndex phải có giá/quantity/timestamp hợp lệ, age không quá `MARKET_SNAPSHOT_MAX_AGE_SECONDS = 15`. Bid/ask price và qty phải > 0; `askPrice >= bidPrice`; `markPrice/indexPrice > 0`. Snapshot stale làm candidate bị loại. `MIN_TOP_BOOK_NOTIONAL` có thể bật làm gate sau pilot; spread luôn là gate độc lập.
 
-## 9. Market Context
+## 9. Phạm vi altcoin
 
-Context không chỉ có BTC/ETH mà còn mô tả breadth của universe đủ dữ liệu:
-
-- BTCUSDT và ETHUSDT: Return 5m, Swing 5m, RVOL; lỗi riêng hiển thị `N/A` và không hỏng report.
-- Số symbol Return 5m > 0 / < 0; Return = 0 không nằm trong hai số và được ghi riêng nếu khác 0.
-- Median Swing 5m của universe hợp lệ.
-- Số symbol có RVOL > 2x.
-
-Nhãn Tăng/Giảm/Đi ngang chỉ mô tả dữ liệu. Nếu cần mô tả quan hệ giá/OI, chỉ dùng `PRICE_UP_OI_UP`, `PRICE_DOWN_OI_UP`, `PRICE_UP_OI_DOWN`, `PRICE_DOWN_OI_DOWN`, `NEUTRAL`, kèm disclaimer không phải khuyến nghị.
+BTCUSDT và ETHUSDT bị loại khỏi candidate, ranking và nội dung Telegram. Bot không hiển thị market context BTC/ETH; breadth nội bộ có thể tiếp tục được tính cho vận hành nhưng không làm loãng thông báo altcoin.
 
 ## 10. State và streak
 
@@ -155,29 +148,25 @@ State so với report Telegram gửi thành công gần nhất trong cùng proce
 
 ## 11. Telegram output
 
-Mỗi normal report có `as_of`, trạng thái batch, universe counts, disclaimer, market context và tối đa `TOP_N = 3` candidate. Mỗi candidate bắt buộc có:
+Mỗi normal report có `as_of`, universe counts, disclaimer và tối đa `TOP_N = 3` altcoin. Format ưu tiên đọc nhanh; mỗi candidate hiển thị:
 
-- Opportunity Rank/Score, Swing Rank, NEW/UP/DOWN/HOLD và streak.
-- Swing 1m/5m/15m, Return 5m, `Position 5m`.
-- Volume 5m, RVOL, Trade Count, Activity Ratio.
-- Spread bps, Top-book Notional.
-- OI Change 5m, Funding Rate, Basis.
-- Last Price, Mark Price; timestamp/age khi cần.
+- Opportunity Rank/Score, NEW/UP/DOWN/HOLD và streak.
+- Swing 1m/5m/15m và Return 5m.
+- RVOL, Activity Ratio và OI Change 5m.
+- Funding Rate, chu kỳ funding (1h/2h/4h/8h...) và giờ funding kế tiếp.
+- Spread bps và Last Price.
 - Link `https://www.binance.com/en/futures/{SYMBOL}`.
 
-```text
-USDⓈ-M Futures Opportunities | as_of 10:05 ICT
-Quan sát dữ liệu, không phải khuyến nghị giao dịch.
-BTC 5m: -0.42% | ETH: -0.61%
-Tăng/Giảm/Đi ngang: 121/396/3 | Median Swing: 0.38% | RVOL > 2x: 47
+Không hiển thị mặc định Position 5m, raw Volume/Trade Count, Top-book Notional, Basis, Mark Price hoặc market context BTC/ETH. Các giá trị này vẫn có thể được dùng trong gate/score và operational diagnostics.
 
-#1 WIFUSDT · Score 92.4 · Swing Rank #3 · NEW ×1
-Swing 1m/5m/15m: 0.8% / 2.4% / 3.1% | Return 5m: +1.2%
-Position 5m: 82% | Vol 5m: 4.2M USDT | RVOL: 2.7x
-Trades: 8,420 | Activity: 2.1x | Spread: 1.4 bps | Top book: 84K USDT
-OI 5m: +3.6% | Funding: +0.0100% | Basis: +0.035%
-Last: 1.2345 | Mark: 1.2342 | Data age: 4s
-https://www.binance.com/en/futures/WIFUSDT
+```text
+📊 TOP ALTCOIN FUTURES · 10:05 ICT
+Quan sát dữ liệu, không phải khuyến nghị giao dịch.
+#1 ABCUSDT 🟢 · Score 82.4 · NEW ×1
+Swing 1/5/15m 1.20% / 4.60% / 7.80% · Ret 5m +3.90%
+RVOL 3.10x · Activity 2.40x · OI +5.20%
+Funding +0.0100% / 4h · Next 12:00 · Spread 1.20 bps
+https://www.binance.com/en/futures/ABCUSDT
 ```
 
 Không dùng “LONG NOW”, “SHORT NOW”, “BUY”, “SELL” hoặc icon mang hàm ý đặt lệnh. Renderer phải HTML-escape dữ liệu và tuân thủ giới hạn message. Không ép đủ ba candidate.
@@ -196,9 +185,10 @@ Base URL `https://fapi.binance.com`; chỉ public market-data endpoint:
 | 4 | `GET /fapi/v1/klines` | Mỗi symbol qua gate 24h, `interval=1m&limit=65` | Candle metrics | 1/symbol |
 | 5 | `GET /fapi/v1/ticker/bookTicker` | Không truyền symbol | Bid/ask/qty toàn thị trường | 5 |
 | 6 | `GET /fapi/v1/premiumIndex` | Không truyền symbol | Mark/index/funding toàn thị trường | 10 |
-| 7 | `GET /futures/data/openInterestHist` | Tối đa 20 symbol, `period=5m` | Hai kỳ OI | 0/symbol |
+| 7 | `GET /fapi/v1/fundingInfo` | Không truyền symbol, cache 30 phút | Chu kỳ funding được Binance điều chỉnh | 0 |
+| 8 | `GET /futures/data/openInterestHist` | Tối đa 20 symbol, `period=5m` | Hai kỳ OI | 0/symbol |
 
-\* Weight xác minh từ tài liệu USDⓈ-M chính thức ngày 2026-12-03. Phải kiểm tra lại tài liệu và runtime headers khi triển khai; riêng Binance ghi header weight của all-symbol bookTicker không chính xác nên dùng weight tài liệu cho budget.
+\* Weight xác minh từ tài liệu USDⓈ-M chính thức ngày 2026-12-06. Phải kiểm tra lại tài liệu và runtime headers khi triển khai; riêng Binance ghi header weight của all-symbol bookTicker không chính xác nên dùng weight tài liệu cho budget.
 
 Không gọi bookTicker/premiumIndex riêng 20 lần. Cấu hình HTTP ban đầu: concurrency 8, kline batch size 25, per-request timeout 5 giây, whole-batch timeout 50 giây, retry tối đa 2 lần ngoài lần đầu, backoff 0.5s rồi 1.0s cộng jitter 0–250ms. Chỉ retry lỗi tạm thời/idempotent; tôn trọng `Retry-After`. `429` dừng phát request mới và backoff; `418` ngừng batch, không retry dồn dập và phát admin alert có cooldown.
 
@@ -222,7 +212,7 @@ Budget runtime phải chừa ít nhất 25% so với REQUEST_WEIGHT limit đọc
 | ticker 24h lỗi | Fail batch; không gửi ranking. |
 | Kline success <90% symbol sau gate 24h | Fail batch; không gửi normal ranking. |
 | Một symbol kline lỗi | Loại symbol; tiếp tục nếu coverage toàn batch ≥90%. |
-| BTC/ETH context lỗi | Context `N/A`; report vẫn chạy. |
+| BTCUSDT/ETHUSDT xuất hiện trong nguồn | Loại khỏi candidate và output; report vẫn chạy. |
 | Candidate enrichment/OI/mark/funding/book stale | Loại candidate, không thay bằng 0. |
 | Không candidate sau gates | Gửi success heartbeat. |
 | Telegram lỗi | Retry theo policy; không commit state. |

@@ -73,13 +73,13 @@ class Transport:
                     ],
                     "symbols": [
                         {
-                            "symbol": "BTCUSDT",
+                            "symbol": "SOLUSDT",
                             "quoteAsset": "USDT",
                             "contractType": "PERPETUAL",
                             "status": "TRADING",
                         },
                         {
-                            "symbol": "ETHUSDT",
+                            "symbol": "BNBUSDT",
                             "quoteAsset": "USDT",
                             "contractType": "PERPETUAL",
                             "status": "TRADING",
@@ -97,8 +97,8 @@ class Transport:
                 200,
                 headers,
                 [
-                    {"symbol": "BTCUSDT", "quoteVolume": quote, "closeTime": self.clock.ms},
-                    {"symbol": "ETHUSDT", "quoteVolume": "0", "closeTime": self.clock.ms},
+                    {"symbol": "SOLUSDT", "quoteVolume": quote, "closeTime": self.clock.ms},
+                    {"symbol": "BNBUSDT", "quoteVolume": "0", "closeTime": self.clock.ms},
                 ],
             )
         if path == "/fapi/v1/klines":
@@ -133,7 +133,7 @@ class Transport:
                 headers,
                 [
                     {
-                        "symbol": "BTCUSDT",
+                        "symbol": "SOLUSDT",
                         "bidPrice": "100",
                         "bidQty": "100",
                         "askPrice": "100.01",
@@ -150,7 +150,7 @@ class Transport:
                 headers,
                 [
                     {
-                        "symbol": "BTCUSDT",
+                        "symbol": "SOLUSDT",
                         "markPrice": "100",
                         "indexPrice": "99.9",
                         "lastFundingRate": "0.0001",
@@ -158,6 +158,8 @@ class Transport:
                     }
                 ],
             )
+        if path == "/fapi/v1/fundingInfo":
+            return HttpResponse(200, headers, [])
         if path == "/futures/data/openInterestHist":
             as_of = int(params["endTime"])
             current_time = as_of - 1 if cycle == 192 else as_of
@@ -166,12 +168,12 @@ class Transport:
                 headers,
                 [
                     {
-                        "symbol": "BTCUSDT",
+                        "symbol": "SOLUSDT",
                         "sumOpenInterestValue": "100",
                         "timestamp": as_of - 300_000,
                     },
                     {
-                        "symbol": "BTCUSDT",
+                        "symbol": "SOLUSDT",
                         "sumOpenInterestValue": "101",
                         "timestamp": current_time,
                     },
