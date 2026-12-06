@@ -88,6 +88,14 @@ Live smoke chỉ đọc, không Telegram và không đặt lệnh:
 python scripts/trend_live_smoke.py --symbol SOLUSDT
 ```
 
+Trên Windows Server, có thể cập nhật, kiểm thử và khởi động bot bằng một lệnh:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\update_and_run_winserver.ps1
+```
+
+Script dùng trực tiếp Python trong `.venv`, vì vậy không cần chạy `Activate.ps1`.
+
 ## Quality gates
 
 ```powershell
