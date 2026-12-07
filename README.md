@@ -101,6 +101,11 @@ Perpetual theo khung 5 phút vừa đóng. Nếu Telegram giới hạn lệnh tr
 dùng `/BTCUSDT@TenBot` với username thật của bot. Tra cứu dùng long polling,
 nên mỗi token cần một tiến trình nhận update và không dùng webhook cùng lúc.
 
+Khi Trend Alert production hoạt động, bot cũng đánh giá xu hướng dài vào các mốc
+10 phút bằng nến 1m đã đóng. Cửa sổ dài từ 60 phút đến 6 giờ, bước 5 phút.
+Cảnh báo cần hai mốc liên tiếp đạt ngưỡng; trạng thái chống lặp nằm trong RAM.
+Cửa sổ dài hơn 75 phút tích lũy dần sau khi bot khởi động.
+
 ## Quality gates
 
 ```powershell

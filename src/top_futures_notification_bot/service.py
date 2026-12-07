@@ -14,6 +14,7 @@ from .admin import AdminRecovery
 from .binance_http import BinanceHttpClient, HttpxTransport, IpBanCircuit
 from .config import ConfigurationError, Settings
 from .logging_utils import add_rotating_file_handler, configure_logging
+from .long_trend import LongTrendAlerts
 from .orchestration import AdminPort, BatchOrchestrator, DeliveryPort, PipelinePort
 from .pipeline_adapter import ConcretePipelineAdapter, PipelinePolicy, ProductionPipelineSources
 from .rapid_alerting import (
@@ -271,7 +272,15 @@ def compose_service(
         )
         trend_runtime = TrendProductionSubsystem(
             runtime,
-            TrendRestScanner(data=market_data, runtime=runtime, now_ms=now_ms),
+            TrendRestScanner(
+                data=market_data,
+                runtime=runtime,
+                now_ms=now_ms,
+                long_trend=(
+                    LongTrendAlerts(shared_delivery, timezone=settings.display_timezone)
+                    if trend_effective_alert and shared_delivery is not None else None
+                ),
+            ),
         )
     if trend_runtime is not None:
         try:

@@ -6,11 +6,13 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections import deque
 from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .binance_http import BatchDeadline, BinanceHttpClient
+from .long_trend import HISTORY_MINUTES, SCAN_MS, LongTrendAlerts
 from .premium import parse_funding_intervals
 from .rapid_alerting import ResourceArbiter
 from .trend_features import TrendCandle
@@ -209,9 +211,12 @@ class TrendRestScanner:
         runtime: TrendRuntime,
         now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         grace_seconds: int = 3,
+        long_trend: LongTrendAlerts | None = None,
     ) -> None:
         self.data, self.runtime, self.now_ms = data, runtime, now_ms
         self.grace_seconds = grace_seconds
+        self.long_trend = long_trend
+        self._long_history: dict[str, deque[TrendCandle]] = {}
         self.generation = 1
         self._last_open: dict[str, int] = {}
         self._stop = asyncio.Event()
@@ -240,6 +245,10 @@ class TrendRestScanner:
         if evaluation_time_ms - self._last_universe_refresh_ms >= 30 * MINUTE_MS:
             await self.data.refresh_universe()
             self._last_universe_refresh_ms = evaluation_time_ms
+            self._long_history = {
+                symbol: history for symbol, history in self._long_history.items()
+                if symbol in self.data.universe
+            }
         semaphore = asyncio.Semaphore(self.data.concurrency)
 
         async def scan_symbol(symbol: str) -> None:
@@ -255,6 +264,11 @@ class TrendRestScanner:
                 await self.runtime.on_frame(_frame(candle))
             if candles:
                 self._last_open[symbol] = candles[-1].open_time_ms
+            if self.long_trend is not None:
+                history = self._long_history.setdefault(symbol, deque(maxlen=HISTORY_MINUTES))
+                history.extend(pending)
+                if evaluation_time_ms % SCAN_MS == 0:
+                    await self.long_trend.evaluate(tuple(history), evaluation_time_ms)
 
         results = await asyncio.gather(
             *(scan_symbol(symbol) for symbol in sorted(self.data.universe)),
