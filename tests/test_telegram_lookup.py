@@ -65,4 +65,4 @@ def test_polling_responds_once_and_advances_offset() -> None:
     with pytest.raises(asyncio.CancelledError):
         listener.run().send(None)
     assert transport.closed
-    assert delivery.messages == ["BTCUSDT · Futures 5m"]
+    assert delivery.messages == ["<b>[TRA CỨU]</b> BTCUSDT · Futures 5m"]

@@ -123,7 +123,7 @@ def render_report(report: Report) -> tuple[str, ...]:
         _candidate(candidate, state, report.as_of)
         for candidate, state in zip(report.candidates, report.states, strict=True)
     )
-    return split_html_blocks(blocks)
+    return split_html_blocks(("<b>[TOP 5M]</b>", *blocks))
 
 
 def render_heartbeat(
@@ -131,7 +131,7 @@ def render_heartbeat(
 ) -> tuple[str, ...]:
     as_of_text = html.escape(as_of.strftime("%Y-%m-%d %H:%M %Z"))
     return (
-        f"<b>ALTCOIN FUTURES heartbeat</b> | as_of {as_of_text}\n"
+        f"<b>[TOP 5M]</b> · {as_of_text}\n"
         "Batch thành công; không có ứng viên đủ tiêu chuẩn.\n"
         f"Universe: {universe_count} | Eligible: {eligible_count}\n"
         "Quan sát dữ liệu, không phải khuyến nghị giao dịch.",
@@ -162,7 +162,7 @@ def render_admin_alert(
 ) -> tuple[str, ...]:
     safe_code = redact_text(code, redaction.secrets)
     safe_detail = redact_text(detail, redaction.secrets)
-    header = "<b>Technical alert</b>"
+    header = "<b>[KỸ THUẬT] Technical alert</b>"
     footer = f"Partial delivery: {partial_parts} part(s)"
     capacity = TELEGRAM_LIMIT - utf16_units("<b>Part 999/999</b>\n")
     code_blocks = _escaped_text_blocks(f"Code: {safe_code}", capacity=capacity)

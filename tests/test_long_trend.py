@@ -42,7 +42,7 @@ def test_slow_trend_replays_once_and_uses_more_than_an_hour(direction: int) -> N
             assert len(trend.candles) == minute > 60
             text = render_long_trend(trend, confirmed_ms=as_of, zone=ZoneInfo("Asia/Bangkok"))
             assert ("🟢" if direction == 1 else "🔴") in text
-            assert "TESTUSDT" in text and "ICT" in text
+            assert text.startswith("<b>[TREND 1H+]") and "TESTUSDT" in text and "ICT" in text
     assert alerts == [100]
 
 

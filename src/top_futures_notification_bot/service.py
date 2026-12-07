@@ -12,6 +12,7 @@ from typing import Any
 
 from .admin import AdminRecovery
 from .binance_http import BinanceHttpClient, HttpxTransport, IpBanCircuit
+from .breakout_alert import BreakoutAlerts
 from .config import ConfigurationError, Settings
 from .logging_utils import add_rotating_file_handler, configure_logging
 from .long_trend import LongTrendAlerts
@@ -278,6 +279,10 @@ def compose_service(
                 now_ms=now_ms,
                 long_trend=(
                     LongTrendAlerts(shared_delivery, timezone=settings.display_timezone)
+                    if trend_effective_alert and shared_delivery is not None else None
+                ),
+                breakout=(
+                    BreakoutAlerts(shared_delivery)
                     if trend_effective_alert and shared_delivery is not None else None
                 ),
             ),

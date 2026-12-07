@@ -74,7 +74,7 @@ def render_long_trend(trend: LongTrend, *, confirmed_ms: int, zone: ZoneInfo) ->
     confirmed = local(confirmed_ms)
     zone_label = "ICT" if zone.key == "Asia/Bangkok" else confirmed.strftime("%Z")
     return (
-        f"{icon} <b>XU HƯỚNG {label} · {first.symbol}</b>\n"
+        f"<b>[TREND 1H+] {icon} XU HƯỚNG {label} · {first.symbol}</b>\n"
         f"{label} từ {time_range} · <b>{change:+.2f}%</b>\n"
         f"Pullback lớn nhất <b>{trend.pullback:.0%}</b>\n"
         f"{label.title()} từ <b>{first.open:f} - {last.close:f}</b>"

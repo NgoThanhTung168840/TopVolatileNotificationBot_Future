@@ -76,7 +76,9 @@ class TelegramLookup:
                             _LOG.warning("telegram_coin_lookup_failed error_type=%s",
                                          type(exc).__name__)
                             message = f"{symbol} · Tạm thời thiếu dữ liệu. Vui lòng thử lại."
-                        await self._delivery.send((message,), deadline=BatchDeadline.after(12))
+                        await self._delivery.send(
+                            (f"<b>[TRA CỨU]</b> {message}",), deadline=BatchDeadline.after(12)
+                        )
                 except Exception as exc:
                     _LOG.warning("telegram_lookup_poll_failed error_type=%s", type(exc).__name__)
                     await asyncio.sleep(10)

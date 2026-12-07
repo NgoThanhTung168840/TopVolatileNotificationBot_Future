@@ -39,7 +39,7 @@ def render_rapid_alert(verification: RapidVerification, *, now_ms: int) -> tuple
     age_seconds = max(0, now_ms - event.current.event_time_ms) // 1000
     return_30 = "N/A" if event.return_30s is None else _decimal(event.return_30s, sign=True) + "%"
     block = (
-        f"<b>Rapid Move Alert · {symbol}</b>\n"
+        f"<b>[RAPID] Rapid Move Alert · {symbol}</b>\n"
         f"Direction: {event.direction.value} | Level: {event.level.value}\n"
         f"Return 60s: {_decimal(event.return_60s, sign=True)}% | Return 30s: {return_30}\n"
         f"Last: {_decimal(event.current.price, 8)} | Mark: {_decimal(premium.mark_price, 8)}\n"

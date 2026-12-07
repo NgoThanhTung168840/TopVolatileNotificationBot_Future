@@ -48,7 +48,7 @@ class RendererTests(unittest.TestCase):
             render_report(self.report(0))
         for count in range(1, 4):
             text = "".join(render_report(self.report(count)))
-            self.assertTrue(text.startswith("<b>#1 "))
+            self.assertTrue(text.startswith("<b>[TOP 5M]</b>\n\n<b>#1 "))
             for removed_header in (
                 "TOP ALTCOIN FUTURES", "Universe", "Eligible", "Quan sát dữ liệu",
             ):

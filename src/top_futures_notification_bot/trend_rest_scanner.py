@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .binance_http import BatchDeadline, BinanceHttpClient
+from .breakout_alert import BreakoutAlerts
 from .long_trend import HISTORY_MINUTES, SCAN_MS, LongTrendAlerts
 from .premium import parse_funding_intervals
 from .rapid_alerting import ResourceArbiter
@@ -212,10 +213,12 @@ class TrendRestScanner:
         now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         grace_seconds: int = 3,
         long_trend: LongTrendAlerts | None = None,
+        breakout: BreakoutAlerts | None = None,
     ) -> None:
         self.data, self.runtime, self.now_ms = data, runtime, now_ms
         self.grace_seconds = grace_seconds
         self.long_trend = long_trend
+        self.breakout = breakout
         self._long_history: dict[str, deque[TrendCandle]] = {}
         self.generation = 1
         self._last_open: dict[str, int] = {}
@@ -264,6 +267,8 @@ class TrendRestScanner:
                 await self.runtime.on_frame(_frame(candle))
             if candles:
                 self._last_open[symbol] = candles[-1].open_time_ms
+            if pending and self.breakout is not None:
+                await self.breakout.evaluate(tuple(candles), evaluation_time_ms)
             if self.long_trend is not None:
                 history = self._long_history.setdefault(symbol, deque(maxlen=HISTORY_MINUTES))
                 history.extend(pending)

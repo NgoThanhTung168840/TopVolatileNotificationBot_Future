@@ -44,7 +44,7 @@ def render_trend_alert(
     )
     url = f"https://www.binance.com/en/futures/{symbol}"
     text = (
-        f"<b>🚨 ALTCOIN {direction} MẠNH</b>\n\n"
+        f"<b>[TREND NGẮN] 🚨 ALTCOIN {direction} MẠNH</b>\n\n"
         f"<b>{html.escape(symbol)}</b> · Score {item.score.score:.0f}\n"
         f"5m/10m/15m: {windows[5].net_log_return * 100:+.2f}% / "
         f"{windows[10].net_log_return * 100:+.2f}% / {windows[15].net_log_return * 100:+.2f}%\n"

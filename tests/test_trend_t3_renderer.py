@@ -47,6 +47,7 @@ def test_renderer_golden_direction_and_required_fields(
     text = render_trend_alert(verification(direction))[0]
     assert label in text
     for field in (
+        "[TREND NGẮN]",
         "ALTCOIN",
         "5m/10m/15m",
         "RVOL",
