@@ -30,6 +30,7 @@ from .renderer import AlertRedactionContext
 from .scheduler import Scheduler
 from .state import ReportState
 from .telegram import AdminAlertCooldown, HttpxTelegramTransport, TelegramSender
+from .telegram_lookup import TelegramLookup
 from .trend_production import FrozenTrendEvaluator, load_frozen_trend_artifact
 from .trend_rest_scanner import TrendMarketData, TrendProductionSubsystem, TrendRestScanner
 from .trend_runtime import TrendRuntime
@@ -47,6 +48,14 @@ class Service:
     rapid_ws: Any | None = None
     rapid_coordinator: RapidCoordinator | None = None
     trend_runtime: Any | None = None
+    telegram_lookup: TelegramLookup | None = None
+    _lookup_task: asyncio.Task[None] | None = None
+
+    async def _shutdown_lookup(self) -> None:
+        task = self._lookup_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _close_once(self) -> None:
         if not self._closed:
@@ -61,6 +70,8 @@ class Service:
 
     async def run(self) -> None:
         try:
+            if self.telegram_lookup is not None:
+                self._lookup_task = asyncio.create_task(self.telegram_lookup.run())
             if self.rapid_coordinator is not None:
                 await self.rapid_coordinator.start()
             if self.rapid_ws is not None:
@@ -69,11 +80,13 @@ class Service:
                 await self.trend_runtime.start()
             await self.scheduler.serve()
         finally:
+            await self._shutdown_lookup()
             await self._shutdown_rapid(10)
             await self._shutdown_trend(10)
             await self._close_once()
 
     async def shutdown(self, *, timeout_seconds: float) -> None:
+        await self._shutdown_lookup()
         await self.scheduler.shutdown(timeout_seconds=timeout_seconds)
         await self._shutdown_rapid(timeout_seconds)
         await self._shutdown_trend(timeout_seconds)
@@ -397,6 +410,19 @@ def compose_service(
         rapid_ws=rapid_ws,
         rapid_coordinator=rapid_coordinator,
         trend_runtime=trend_runtime,
+        telegram_lookup=(
+            TelegramLookup(
+                token=settings.telegram_bot_token,
+                chat_id=settings.telegram_chat_id,
+                transport=HttpxTelegramTransport(),
+                delivery=shared_delivery,
+                lookup=sources.lookup,
+            )
+            if telegram_senders and not settings.dry_run and shared_delivery is not None
+            and settings.telegram_bot_token and settings.telegram_chat_id
+            and settings.telegram_chat_id.startswith("-")
+            else None
+        ),
     )
 
 

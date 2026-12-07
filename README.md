@@ -96,6 +96,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\update_and_run_winserver.ps1
 
 Script dùng trực tiếp Python trong `.venv`, vì vậy không cần chạy `Activate.ps1`.
 
+Trong group Telegram đã cấu hình, gửi `/BTCUSDT` để tra cứu hợp đồng USDT
+Perpetual theo khung 5 phút vừa đóng. Nếu Telegram giới hạn lệnh trong group,
+dùng `/BTCUSDT@TenBot` với username thật của bot. Tra cứu dùng long polling,
+nên mỗi token cần một tiến trình nhận update và không dùng webhook cùng lúc.
+
 ## Quality gates
 
 ```powershell

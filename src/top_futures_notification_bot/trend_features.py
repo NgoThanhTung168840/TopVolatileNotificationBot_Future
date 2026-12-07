@@ -83,6 +83,8 @@ class TrendFeatureEvaluation:
     final_open_time_ms: int
     raw_sigma_1m: float
     windows: tuple[TrendWindowFeatures, ...]
+    closed_candles: tuple[TrendCandle, ...] = ()
+    tick_size: Decimal | None = None
 
     def window(self, minutes: int) -> TrendWindowFeatures:
         for item in self.windows:
@@ -141,6 +143,8 @@ def evaluate_trend_features(
         final_open_time_ms=selected[-1].open_time_ms,
         raw_sigma_1m=raw_sigma,
         windows=windows,
+        closed_candles=selected,
+        tick_size=tick_size,
     )
 
 

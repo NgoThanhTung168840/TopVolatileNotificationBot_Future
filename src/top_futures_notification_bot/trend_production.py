@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from .trend_features import (
     TrendCandle,
     TrendDirection,
     TrendFeatureEvaluation,
+    _window_features,
     evaluate_trend_features,
 )
 from .trend_queue import TrendCandidate
@@ -216,6 +217,57 @@ class FrozenTrendEvaluator:
         )
 
     def score(
+        self,
+        features: TrendFeatureEvaluation,
+        execution: TrendExecutionEvidence | None,
+    ) -> TrendScoreResult:
+        direct = self._score_windows(features, execution)
+        if direct.score >= self.artifact.lifecycle.score_threshold:
+            return direct
+        policy = self.artifact.detector
+        candles = features.closed_candles
+        tick_size = features.tick_size
+        if not policy.min_abs_return_15m or len(candles) != 75 or tick_size is None:
+            return direct
+        direction = features.window(15).direction
+        if direction is TrendDirection.NEUTRAL or features.window(10).direction is not direction:
+            return direct
+        baseline = candles[:57]
+        for delay in (2, 3):
+            anchor = candles[:-delay]
+            follow = candles[-delay:]
+            sign = 1 if direction is TrendDirection.UP else -1
+            origin = anchor[-5].open
+            displacement = sign * (anchor[-1].close - origin)
+            if displacement <= 0 or any(
+                sign * (c.close - origin) < displacement * Decimal("0.70") for c in follow
+            ):
+                continue
+            windows = tuple(
+                _window_features(anchor[-size:], baseline,
+                                 raw_sigma=features.raw_sigma_1m, tick_size=tick_size)
+                for size in (5, 10, 15)
+            )
+            primary = windows[0]
+            if (
+                primary.single_candle_contribution <= policy.max_single_candle_contribution
+                or any(w.direction is not direction for w in windows)
+            ):
+                continue
+            if not any(
+                sign * (c.close - previous.close) > 0
+                for previous, c in zip((anchor[-1], *follow[:-1]), follow, strict=True)
+            ):
+                continue
+            retained = replace(primary, single_candle_contribution=Decimal(0))
+            result = self._score_windows(
+                replace(features, windows=(retained, *windows[1:])), execution
+            )
+            if result.score >= self.artifact.lifecycle.score_threshold:
+                return result
+        return direct
+
+    def _score_windows(
         self,
         features: TrendFeatureEvaluation,
         execution: TrendExecutionEvidence | None,

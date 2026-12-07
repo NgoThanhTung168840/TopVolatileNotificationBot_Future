@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from .binance_core import fetch_batch_window
 from .binance_http import BatchDeadline, BinanceHttpClient, ContractError
@@ -21,6 +23,7 @@ from .orchestration import PipelineSnapshot
 from .premium import PremiumGateResult, parse_and_gate_premiums, parse_funding_intervals
 from .scoring import assemble_enriched_candidates, rank_final_candidates, score_enriched_candidates
 from .selection import UniverseCandidate, build_market_context, score_universe, select_preliminary
+from .time_window import parse_server_time
 from .universe import ExchangeInfoCache, ExchangeSnapshot, parse_exchange_info
 from .weight import RequestWeightGovernor
 
@@ -232,13 +235,7 @@ class ProductionPipelineSources:
         if window.as_of_ms != requested_as_of_ms:
             raise ContractError("server finalized as_of differs from scheduler")
 
-        async def load_exchange() -> ExchangeSnapshot:
-            payload = await self._client.get_json(
-                "/fapi/v1/exchangeInfo", documented_weight=1, deadline=deadline
-            )
-            return parse_exchange_info(payload)
-
-        exchange = await self._cache.get(load_exchange)
+        exchange = await self._exchange(deadline)
         self._on_universe(frozenset(exchange.symbols))
         await self._governor.update_limit(exchange.request_weight_limit)
         ticker_payload = await self._client.get_json(
@@ -257,6 +254,61 @@ class ProductionPipelineSources:
             symbol for symbol, interval in self._funding_intervals.items() if interval == 1
         )
         return CoreStage(window.as_of_ms, reference_time_ms, exchange, tickers, hourly_symbols)
+
+    async def _exchange(self, deadline: BatchDeadline) -> ExchangeSnapshot:
+        async def load_exchange() -> ExchangeSnapshot:
+            payload = await self._client.get_json(
+                "/fapi/v1/exchangeInfo", documented_weight=1, deadline=deadline
+            )
+            return parse_exchange_info(payload)
+
+        return await self._cache.get(load_exchange)
+
+    async def lookup(self, symbol: str, deadline: BatchDeadline) -> str:
+        exchange = await self._exchange(deadline)
+        if symbol not in exchange.symbols:
+            return f"{symbol} · Không tìm thấy hợp đồng USDT Perpetual đang giao dịch."
+        now = parse_server_time(await self._client.get_json(
+            "/fapi/v1/time", documented_weight=1, deadline=deadline
+        ))
+        as_of = now // 300_000 * 300_000
+        symbols = (symbol,)
+        result = (await self.klines(symbols, as_of_ms=as_of, deadline=deadline))[symbol]
+        if result.value is None:
+            return f"{symbol} · Chưa đủ dữ liệu nến 1 phút."
+        metrics = calculate_candle_metrics(result.value)
+        await self._refresh_funding_intervals(deadline)
+        ref = self._now_ms()
+        books = await self.books(symbols, reference_time_ms=ref, deadline=deadline)
+        premiums = await self.premiums(symbols, reference_time_ms=ref, deadline=deadline)
+        oi = (await self.open_interest(
+            symbols, as_of_ms=as_of, reference_time_ms=self._now_ms(), deadline=deadline
+        ))[symbol].value
+        book, premium = books.eligible.get(symbol), premiums.eligible.get(symbol)
+        zone = ZoneInfo(self._settings.display_timezone)
+        funding = "N/A"
+        if premium is not None:
+            next_time = (
+                datetime.fromtimestamp(premium.next_funding_time_ms / 1000, zone).strftime(
+                    "%H:%M %Z"
+                ) if premium.next_funding_time_ms else "N/A"
+            )
+            funding = (
+                f"{premium.funding_rate_percent:+.4f}% / {premium.funding_interval_hours}h"
+                f" · Next {next_time}"
+            )
+        spread = "N/A" if book is None else f"{book.spread_bps:.2f} bps"
+        oi_text = "N/A" if oi is None else f"{oi.change_percent:+.2f}%"
+        stamp = datetime.fromtimestamp(as_of / 1000, zone).strftime("%H:%M %Z")
+        return (
+            f"<b>{symbol} · Futures 5m</b> · {stamp}\n"
+            f"Swing 1/5/15m {metrics.swing_1m:.2f}% / {metrics.swing_5m:.2f}% / "
+            f"{metrics.swing_15m:.2f}% · Ret 5m {metrics.return_5m:+.2f}%\n"
+            f"RVOL {metrics.rvol:.2f}x · Activity {metrics.activity_ratio:.2f}x · OI {oi_text}\n"
+            f"Funding {funding} · Spread {spread}\n"
+            f"Price {metrics.last_price:.8f} · "
+            f'<a href="https://www.binance.com/en/futures/{symbol}">Binance Futures</a>'
+        )
 
     async def klines(
         self, symbols: tuple[str, ...], *, as_of_ms: int, deadline: BatchDeadline
