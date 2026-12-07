@@ -60,17 +60,6 @@ def _d(value: Decimal, places: int = 2, *, sign: bool = False) -> str:
     return f"+{rendered}" if sign and value > 0 else rendered
 
 
-def _header(report: Report) -> str:
-    if not 1 <= len(report.candidates) <= 3 or len(report.candidates) != len(report.states):
-        raise ValueError("normal report requires matching one to three candidates and states")
-    as_of_text = html.escape(report.as_of.strftime("%Y-%m-%d %H:%M %Z"))
-    return (
-        f"<b>📊 TOP ALTCOIN FUTURES</b> · {as_of_text}\n"
-        f"Universe {report.universe_count} · Eligible {report.eligible_count}\n"
-        "Quan sát dữ liệu, không phải khuyến nghị giao dịch."
-    )
-
-
 def _candidate(candidate: ScoredCandidate, state: ProjectedRank, as_of: datetime) -> str:
     symbol = candidate.symbol
     if state.symbol != symbol or not _SYMBOL.fullmatch(symbol):
@@ -128,12 +117,13 @@ def split_html_blocks(blocks: tuple[str, ...], *, limit: int = TELEGRAM_LIMIT) -
 
 
 def render_report(report: Report) -> tuple[str, ...]:
-    blocks = [_header(report)]
-    blocks.extend(
+    if not 1 <= len(report.candidates) <= 3 or len(report.candidates) != len(report.states):
+        raise ValueError("normal report requires matching one to three candidates and states")
+    blocks = tuple(
         _candidate(candidate, state, report.as_of)
         for candidate, state in zip(report.candidates, report.states, strict=True)
     )
-    return split_html_blocks(tuple(blocks))
+    return split_html_blocks(blocks)
 
 
 def render_heartbeat(

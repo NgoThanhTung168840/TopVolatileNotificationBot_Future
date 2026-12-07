@@ -48,7 +48,11 @@ class RendererTests(unittest.TestCase):
             render_report(self.report(0))
         for count in range(1, 4):
             text = "".join(render_report(self.report(count)))
-            self.assertIn("TOP ALTCOIN FUTURES", text)
+            self.assertTrue(text.startswith("<b>#1 "))
+            for removed_header in (
+                "TOP ALTCOIN FUTURES", "Universe", "Eligible", "Quan sát dữ liệu",
+            ):
+                self.assertNotIn(removed_header, text)
             self.assertNotIn("BTC Return", text)
             self.assertNotIn("ETH Return", text)
             for required in (
@@ -62,7 +66,6 @@ class RendererTests(unittest.TestCase):
                 "Spread",
                 "Price",
                 "Binance Futures",
-                "không phải khuyến nghị",
             ):
                 self.assertIn(required, text)
             for removed in ("Position 5m", "Trades:", "Basis:", "Mark:", "Top book:"):
