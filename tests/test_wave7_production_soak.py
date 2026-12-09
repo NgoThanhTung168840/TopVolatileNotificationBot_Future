@@ -92,7 +92,7 @@ class Transport:
                 return HttpResponse(429, {"Retry-After": "1"}, {})
             if cycle == 211:
                 return HttpResponse(418, {"Retry-After": "60"}, {})
-            quote = "100000000" if cycle % 48 == 0 else "0"
+            quote = "100000000" if cycle % 48 == 0 and cycle < 288 else "0"
             return HttpResponse(
                 200,
                 headers,
@@ -111,9 +111,9 @@ class Transport:
                     [
                         start + index * 60_000,
                         "100",
-                        "101",
+                        "106" if index == 64 else "101",
                         "99",
-                        "100",
+                        "105" if index == 64 else "100",
                         "0",
                         start + (index + 1) * 60_000 - 1,
                         "20000",
@@ -194,7 +194,7 @@ class Delivery:
     async def send(self, parts: tuple[str, ...], *, deadline) -> DeliveryResult:  # type: ignore[no-untyped-def]
         self.calls += 1
         cycle = max(0, (self.clock.ms - START) // 300_000)
-        if cycle in {50, 100, 150}:
+        if cycle == 48:
             return DeliveryResult(False, 0, len(parts), 1, False, "INJECTED_PARTIAL")
         self.successful_asof.append(self.clock.ms // 300_000 * 300_000)
         return DeliveryResult(True, len(parts), len(parts))

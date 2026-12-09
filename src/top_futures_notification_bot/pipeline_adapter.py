@@ -130,6 +130,8 @@ class ConcretePipelineAdapter:
                 metrics = calculate_candle_metrics(result.value)
             except MetricError:
                 continue
+            if abs(metrics.return_5m) < Decimal("5"):
+                continue
             if (
                 liquidity_gate(
                     metrics,
@@ -139,6 +141,12 @@ class ConcretePipelineAdapter:
                 is None
             ):
                 all_metrics[symbol] = metrics
+
+        if not all_metrics:
+            return PipelineSnapshot(
+                (), build_market_context({}, all_candle_metrics={}),
+                len(exchange_symbols), 0, len(ticker_symbols), kline_successful,
+            )
 
         books = await self._sources.books(
             tuple(sorted(all_metrics)),

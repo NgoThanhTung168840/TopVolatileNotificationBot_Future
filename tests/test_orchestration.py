@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from dataclasses import replace
 
 from top_futures_notification_bot.binance_http import BatchDeadline
 from top_futures_notification_bot.orchestration import (
@@ -9,9 +10,12 @@ from top_futures_notification_bot.orchestration import (
     BatchOutcome,
     PipelineSnapshot,
 )
+from top_futures_notification_bot.scoring import score_enriched_candidates
 from top_futures_notification_bot.selection import MarketBreadth, MarketContext
 from top_futures_notification_bot.state import ReportState
 from top_futures_notification_bot.telegram import DeliveryResult
+
+from .test_scoring import enriched
 
 AS_OF = 1_796_259_900_000
 
@@ -76,11 +80,15 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
             await app.run(as_of_ms=AS_OF, deadline=deadline), BatchOutcome.SUCCESS_HEARTBEAT
         )
         self.assertEqual(dict(state.committed), {})
+        self.assertEqual(delivery.calls, 0)
         self.assertEqual(
             await app.run(as_of_ms=AS_OF, deadline=BatchDeadline.after(10)),
             BatchOutcome.SKIPPED_DUPLICATE_AS_OF,
         )
-        failed, state2 = self.make(Pipeline(snapshot()), Delivery(False))
+        candidates = tuple(score_enriched_candidates({"NEW": enriched("NEW")}).values())
+        failed, state2 = self.make(
+            Pipeline(replace(snapshot(), candidates=candidates)), Delivery(False)
+        )
         state2.commit(state2.project(("OLD",)))
         self.assertEqual(
             await failed.run(as_of_ms=AS_OF, deadline=BatchDeadline.after(10)),

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from types import MappingProxyType
 
 from top_futures_notification_bot.binance_http import BatchDeadline, ContractError
 from top_futures_notification_bot.book import BookGateResult, BookSnapshot
 from top_futures_notification_bot.domain import ReasonCode, Result
+from top_futures_notification_bot.klines import Candle
 from top_futures_notification_bot.liquidity import LiquidityGateResult, Ticker24h
 from top_futures_notification_bot.open_interest import OpenInterestChange
 from top_futures_notification_bot.pipeline_adapter import (
@@ -46,6 +48,15 @@ class Sources:
         self.empty_tickers = False
         self.hourly_funding_symbols: frozenset[str] = frozenset()
         self.kline_symbols: tuple[str, ...] = ()
+        self.closes: dict[str, Decimal] = {}
+
+    def candles(self, symbol: str) -> tuple[Candle, ...]:
+        series = candle_series()
+        close = self.closes.get(symbol, Decimal("105"))
+        last = series[-1]
+        return (*series[:-1], replace(
+            last, close=close, high=max(last.high, close), low=min(last.low, close)
+        ))
 
     async def core(self, *, requested_as_of_ms: int, deadline: BatchDeadline) -> CoreStage:
         self.stages.append("core")
@@ -73,7 +84,7 @@ class Sources:
             symbol: (
                 Result.failure(ReasonCode.KLINE_REQUEST_FAILED)
                 if symbol in self.fail_kline
-                else Result.success(candle_series())
+                else Result.success(self.candles(symbol))
             )
             for symbol in symbols
         }
@@ -146,6 +157,22 @@ class ConcretePipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.context.btc)
         self.assertIsNone(result.context.eth)
         self.assertNotIn("XUSDT", {candidate.symbol for candidate in result.candidates})
+
+    async def test_minimum_absolute_return_applies_to_both_directions(self) -> None:
+        sources = Sources(("UPUSDT", "DOWNUSDT", "SMALLUSDT"))
+        sources.closes = {"DOWNUSDT": Decimal("95"), "SMALLUSDT": Decimal("104.99")}
+        result = await self.adapter(sources).build(
+            as_of_ms=AS_OF_MS, deadline=BatchDeadline.after(10)
+        )
+        self.assertEqual(
+            {candidate.symbol for candidate in result.candidates}, {"UPUSDT", "DOWNUSDT"}
+        )
+
+        quiet = Sources(("SMALLUSDT",))
+        quiet.closes = {"SMALLUSDT": Decimal("104.99")}
+        empty = await self.adapter(quiet).build(as_of_ms=AS_OF_MS, deadline=BatchDeadline.after(10))
+        self.assertEqual(empty.candidates, ())
+        self.assertEqual(quiet.stages, ["core", "klines"])
 
     async def test_hourly_funding_is_excluded_before_klines(self) -> None:
         sources = Sources(("HOURUSDT", "OTHERUSDT"))

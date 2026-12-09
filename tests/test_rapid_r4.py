@@ -410,9 +410,9 @@ class PeriodicProductionTransport:
                     [
                         start + index * 60_000,
                         "100",
-                        "101",
+                        "106" if index == 64 else "101",
                         "99",
-                        "100.5" if index >= 60 else "100",
+                        "105" if index == 64 else ("100.5" if index >= 60 else "100"),
                         "0",
                         start + (index + 1) * 60_000 - 1,
                         "20000",

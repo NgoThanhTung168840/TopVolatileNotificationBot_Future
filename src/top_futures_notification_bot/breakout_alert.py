@@ -39,24 +39,33 @@ class BreakoutAlerts:
         self.active: dict[str, tuple[Decimal, Decimal, int]] = {}
 
     async def evaluate(self, candles: tuple[TrendCandle, ...], as_of: int) -> None:
-        if not candles or candles[-1].close_time_ms != as_of - 1:
+        if not candles or not candles[-1].is_closed or candles[-1].close_time_ms != as_of - 1:
             return
         latest = candles[-1]
         previous_band = self.active.get(latest.symbol)
         if previous_band is not None and as_of - previous_band[2] < 60 * MINUTE_MS:
             if previous_band[0] <= latest.close <= previous_band[1]:
                 self.active.pop(latest.symbol)
+            breakout = None
+        else:
+            breakout = detect_breakout(candles, as_of)
+        swing = (latest.high - latest.low) / latest.low if latest.low > 0 else Decimal(0)
+        volatile = swing >= Decimal("0.05") and latest.open > 0
+        if breakout is None and not volatile:
             return
-        breakout = detect_breakout(candles, as_of)
-        if breakout is None:
-            return
-        direction, floor, ceiling, distance = breakout
-        icon, title = ("🟢", "PHÁ VÙNG TĂNG") if direction == "UP" else ("🔴", "PHÁ VÙNG GIẢM")
-        message = (
-            f"<b>[PHÁ VÙNG] {icon} {latest.symbol} · {title}</b>\n"
-            f"Tích lũy {RANGE_MINUTES}m · Vùng {floor:f} - {ceiling:f}\n"
-            f"Giá đóng <b>{latest.close:f}</b> · Cách mép vùng <b>{distance:+.2%}</b>"
-        )
+        label = "[BIẾN ĐỘNG 1M]" if volatile else ""
+        lines = []
+        if volatile:
+            change = (latest.close - latest.open) / latest.open
+            lines.append(f"Biên độ <b>{swing:.2%}</b> · Mở → đóng <b>{change:+.2%}</b>")
+        if breakout is not None:
+            direction, floor, ceiling, distance = breakout
+            icon, title = ("🟢", "TĂNG") if direction == "UP" else ("🔴", "GIẢM")
+            label = f"{label} [PHÁ VÙNG] {icon} {title}".strip()
+            lines.append(f"Vùng {RANGE_MINUTES}m {floor:f} - {ceiling:f} · Vượt {distance:+.2%}")
+        lines.append(f"Giá đóng <b>{latest.close:f}</b>")
+        message = "\n".join([f"<b>{label} · {latest.symbol}</b>", *lines])
         result = await self.delivery.send((message,), deadline=BatchDeadline.after(12))
-        if result.success or result.ambiguous_timeout:
+        if breakout is not None and (result.success or result.ambiguous_timeout):
+            _, floor, ceiling, _ = breakout
             self.active[latest.symbol] = (floor, ceiling, as_of)

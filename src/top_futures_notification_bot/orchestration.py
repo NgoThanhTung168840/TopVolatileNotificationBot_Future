@@ -11,7 +11,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from .binance_http import BatchDeadline, BatchDeadlineExceeded
-from .renderer import Report, render_heartbeat, render_report
+from .renderer import Report, render_report
 from .scoring import ScoredCandidate
 from .selection import MarketContext
 from .state import ReportState
@@ -126,8 +126,6 @@ class BatchOrchestrator:
 
     async def _execute(self, *, as_of_ms: int, deadline: BatchDeadline) -> BatchOutcome:
         snapshot = await self._pipeline.build(as_of_ms=as_of_ms, deadline=deadline)
-        if snapshot.universe_count > 0 and snapshot.kline_attempted <= 0:
-            raise RuntimeError("invalid kline coverage denominator")
         if snapshot.kline_attempted > 0 and (
             snapshot.kline_successful / snapshot.kline_attempted < self._coverage
         ):
@@ -150,29 +148,25 @@ class BatchOrchestrator:
             )
             success_outcome = BatchOutcome.SUCCESS_REPORTED
         else:
-            parts = render_heartbeat(
-                as_of=as_of,
-                universe_count=snapshot.universe_count,
-                eligible_count=snapshot.eligible_count,
-            )
+            parts = ()
             success_outcome = BatchOutcome.SUCCESS_HEARTBEAT
         if self._dry_run:
             self._last_dry_run_as_of = as_of_ms
             return BatchOutcome.DRY_RUN
-        elif self._delivery is None:
+        if parts and self._delivery is None:
             raise RuntimeError("delivery is required outside dry-run")
-        else:
+        if parts and self._delivery is not None:
             delivery = await self._delivery.send(parts, deadline=deadline)
-        deadline.remaining()
-        if not delivery.success:
-            self.health.telegram_failed += 1
-            self._degraded = True
-            await self._alert(
-                "TELEGRAM_PARTIAL",
-                delivery.error_code or "delivery failed",
-                partial_parts=delivery.sent_parts,
-            )
-            return BatchOutcome.FAILED_TELEGRAM
+            deadline.remaining()
+            if not delivery.success:
+                self.health.telegram_failed += 1
+                self._degraded = True
+                await self._alert(
+                    "TELEGRAM_PARTIAL",
+                    delivery.error_code or "delivery failed",
+                    partial_parts=delivery.sent_parts,
+                )
+                return BatchOutcome.FAILED_TELEGRAM
         self._state.commit(projection)
         self._last_successful_as_of = as_of_ms
         if self._degraded:

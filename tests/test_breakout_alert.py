@@ -1,8 +1,11 @@
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
 
-from top_futures_notification_bot.breakout_alert import detect_breakout
+from top_futures_notification_bot.binance_http import BatchDeadline
+from top_futures_notification_bot.breakout_alert import BreakoutAlerts, detect_breakout
+from top_futures_notification_bot.telegram import DeliveryResult
 from top_futures_notification_bot.trend_features import MINUTE_MS, TrendCandle
 
 
@@ -32,3 +35,29 @@ def test_requires_narrow_contiguous_range_and_current_close() -> None:
     history = sample("104")
     assert detect_breakout(history[1:], 46 * MINUTE_MS) is None
     assert detect_breakout(history, 47 * MINUTE_MS) is None
+
+
+@pytest.mark.parametrize(("close", "high", "expected"), [
+    ("100", "105", "[BIẾN ĐỘNG 1M]"),
+    ("105", "105", "[BIẾN ĐỘNG 1M] [PHÁ VÙNG]"),
+    ("102", "104.99", None),
+])
+def test_volatility_and_breakout_share_one_message(
+    close: str, high: str, expected: str | None
+) -> None:
+    messages: list[str] = []
+
+    class Delivery:
+        async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
+            messages.extend(parts)
+            return DeliveryResult(True, 1, 1)
+
+    history = sample(close)
+    task = BreakoutAlerts(Delivery()).evaluate(
+        (*history[:-1], replace(history[-1], high=Decimal(high))), 46 * MINUTE_MS
+    )
+    with pytest.raises(StopIteration):
+        task.send(None)
+    assert len(messages) == int(expected is not None)
+    if expected is not None:
+        assert expected in messages[0]
