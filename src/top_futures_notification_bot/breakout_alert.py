@@ -37,6 +37,7 @@ class BreakoutAlerts:
     def __init__(self, delivery: DeliveryPort) -> None:
         self.delivery = delivery
         self.active: dict[str, tuple[Decimal, Decimal, int]] = {}
+        self.last_volatility_alert: dict[str, int] = {}
 
     async def evaluate(self, candles: tuple[TrendCandle, ...], as_of: int) -> None:
         if not candles or not candles[-1].is_closed or candles[-1].close_time_ms != as_of - 1:
@@ -51,6 +52,9 @@ class BreakoutAlerts:
             breakout = detect_breakout(candles, as_of)
         swing = (latest.high - latest.low) / latest.low if latest.low > 0 else Decimal(0)
         volatile = swing >= Decimal("0.05") and latest.open > 0
+        last_alert = self.last_volatility_alert.get(latest.symbol)
+        if breakout is None and last_alert is not None and as_of - last_alert < 5 * MINUTE_MS:
+            return
         if breakout is None and not volatile:
             return
         label = "[BIẾN ĐỘNG 1M]" if volatile else ""
@@ -66,6 +70,8 @@ class BreakoutAlerts:
         lines.append(f"Giá đóng <b>{latest.close:f}</b>")
         message = "\n".join([f"<b>{label} · {latest.symbol}</b>", *lines])
         result = await self.delivery.send((message,), deadline=BatchDeadline.after(12))
+        if volatile and (result.success or result.ambiguous_timeout):
+            self.last_volatility_alert[latest.symbol] = as_of
         if breakout is not None and (result.success or result.ambiguous_timeout):
             _, floor, ceiling, _ = breakout
             self.active[latest.symbol] = (floor, ceiling, as_of)

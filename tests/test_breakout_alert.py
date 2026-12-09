@@ -61,3 +61,33 @@ def test_volatility_and_breakout_share_one_message(
     assert len(messages) == int(expected is not None)
     if expected is not None:
         assert expected in messages[0]
+
+
+def test_cooldown_per_coin_and_new_breakout_bypass() -> None:
+    messages: list[str] = []
+
+    class Delivery:
+        async def send(self, parts: tuple[str, ...], *, deadline: BatchDeadline) -> DeliveryResult:
+            messages.extend(parts)
+            return DeliveryResult(True, 1, 1)
+
+    bot = BreakoutAlerts(Delivery())
+    def replay(history: tuple[TrendCandle, ...], minutes: int) -> None:
+        offset = minutes * MINUTE_MS
+        shifted = tuple(replace(
+            c, open_time_ms=c.open_time_ms + offset, close_time_ms=c.close_time_ms + offset
+        ) for c in history)
+        with pytest.raises(StopIteration):
+            bot.evaluate(shifted, (46 + minutes) * MINUTE_MS).send(None)
+
+    history = sample("100")
+    big = replace(history[-1], high=Decimal("105"))
+    replay((big,), 0)
+    replay((big,), 1)
+    replay((replace(big, symbol="OTHERUSDT"),), 1)
+    assert len(messages) == 2
+    replay((*history[:-1], replace(big, close=Decimal("105"))), 2)
+    assert len(messages) == 3 and "[BIẾN ĐỘNG 1M] [PHÁ VÙNG]" in messages[-1]
+    replay((big,), 6)
+    replay((big,), 7)
+    assert len(messages) == 4
